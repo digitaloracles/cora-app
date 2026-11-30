@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var panel = PanelModel(spaces: spaces, local: local)
     var status: StatusItemController?
     var window: NSWindow?
+    private var menu: MainMenu?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Links can arrive before the app has finished launching: the panel opens Cora with them.
@@ -16,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        menu = MainMenu(browser: panel.browser)
+        menu?.install()
         status = StatusItemController(spaces: spaces)
         status?.openWindow = { [weak self] id in self?.showWindow(agent: id) }
         local.onConnect = { [weak self] link in self?.spaces.handle(link) }
