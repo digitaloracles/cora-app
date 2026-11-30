@@ -253,3 +253,8 @@
 "The download is not Cora." = "Il download non è Cora.";
 "The download is version %@, not the one announced." = "Il download è la versione %@, non quella annunciata.";
 "The download is not signed by Cora's developer (error %d)." = "Il download non è firmato dallo sviluppatore di Cora (errore %d).";
+"Open Links in Cora" = "Apri i link in Cora";
+"Close the Page Beside" = "Chiudi la pagina accanto";
+"Close the page" = "Chiudi la pagina";
+"New Tab" = "Nuova scheda";
+"Address or search" = "Indirizzo o ricerca";
