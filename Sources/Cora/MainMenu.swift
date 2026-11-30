@@ -42,6 +42,7 @@ final class MainMenu: NSObject, NSMenuItemValidation {
     private func appMenu() -> NSMenu {
         let menu = NSMenu(title: "Cora")
         menu.addItem(item(String(localized: "About Cora"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp))
+        menu.addItem(item(String(localized: "Check for Updates…"), #selector(checkForUpdates), target: self))
         menu.addItem(.separator())
         let services = NSMenuItem(title: String(localized: "Services"), action: nil, keyEquivalent: "")
         services.submenu = NSMenu(title: services.title)
@@ -105,9 +106,14 @@ final class MainMenu: NSObject, NSMenuItemValidation {
     @objc private func zoomIn() { browser.web.pageZoom = min(3, browser.web.pageZoom + 0.1) }
     @objc private func zoomOut() { browser.web.pageZoom = max(0.5, browser.web.pageZoom - 0.1) }
     @objc private func openHelp() { NSWorkspace.shared.open(help) }
+    @objc private func checkForUpdates() { Updater.shared.checkFromMenu() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(checkForUpdates):
+            let updater = Updater.shared
+            menuItem.title = updater.newVersion.map { String(format: String(localized: "Update to Cora %@…"), $0) } ?? String(localized: "Check for Updates…")
+            return !updater.busy
         case #selector(back): return browser.canGoBack
         case #selector(forward): return browser.canGoForward
         case #selector(reload), #selector(actualSize), #selector(zoomIn), #selector(zoomOut): return browser.web.url != nil

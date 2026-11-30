@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status?.openWindow = { [weak self] id in self?.showWindow(agent: id) }
         local.onConnect = { [weak self] link in self?.spaces.handle(link) }
         spaces.start()
+        Updater.shared.start()
         Task { await local.ensureRunning() }
         // The first launch has no space yet: the window asks where it runs.
         if !local.exists && Storage.loadConnections().isEmpty { showWindow(agent: nil) }

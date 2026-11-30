@@ -41,7 +41,15 @@ The code lasts two minutes and works once. The device token is kept in the Keych
 
 ## Install
 
-Download `Cora.dmg` from the latest [release](https://github.com/digitaloracles/cora-app/releases/latest), open it and drag Cora into Applications. The app is universal (Apple silicon and Intel), signed with Developer ID and notarized by Apple. To update, install the new version over the old one, choose **Quit Cora** from the popover's **⋯** menu and open it again: a space on this Mac keeps its data and its server restarts with the new app.
+Download `Cora.dmg` from the latest [release](https://github.com/digitaloracles/cora-app/releases/latest), open it and drag Cora into Applications. The app is universal (Apple silicon and Intel), signed with Developer ID and notarized by Apple. ## Updates
+
+Cora looks for a newer version when it opens and every six hours, on the latest release of this repository (`api.github.com/repos/digitaloracles/cora-app/releases/latest`; when GitHub refuses the API, the tag the release page redirects to). Drafts, pre-releases and the `cora-box-*` releases of the agents' computer are never offered. A newer version shows:
+
+- in the popover, under the header: **Cora 0.3.7 is available**, with **Update**, **Later** (stops offering that version in the popover) and **What's new**;
+- in the window's bar, on the right: **Update to 0.3.7**;
+- in the **Cora** menu and in the popover's **⋯** menu: **Check for Updates…** becomes **Update to Cora 0.3.7…**. Checking by hand says whether Cora is up to date, or why it could not check.
+
+**Update** downloads the release's `Cora.zip`, unpacks it next to the app, checks that it is Cora (`space.usecora.app`) of the announced version, signed by team 89J2AG5K92 with every nested binary valid, puts it in place of the installed app and opens it again. A space on this Mac keeps its data and its server restarts with the new app. When the app cannot replace itself (opened from the disk image, or a folder it cannot write) **Update** opens the `Cora.dmg` download instead: install it over the old one by hand.
 
 Or build it (macOS 14 or later, Xcode 16 or the Swift 6 toolchain):
 
@@ -64,7 +72,11 @@ Cora.app/Contents/MacOS/Cora --watch 30                                    # liv
 Cora.app/Contents/MacOS/Cora --render-preview <dir>                        # screenshots with sample data
 Cora.app/Contents/MacOS/Cora --render-live <dir>                           # screenshots with the space's data
 Cora.app/Contents/MacOS/Cora --disconnect
+Cora.app/Contents/MacOS/Cora --check-update                                # installed and latest version
+Cora.app/Contents/MacOS/Cora --install-update [<path of Cora.app>]         # install the latest release over it
 ```
+
+`CORA_UPDATE_FEED=<url or file:// JSON>` makes the update check read that release instead of GitHub's (tests and previews); `CORA_UPDATE_GITHUB_TOKEN` authenticates the GitHub API call (CI).
 
 `CORA_APP_HOME=<dir>` keeps the connection (and a separate Keychain service) elsewhere, for tests.
 

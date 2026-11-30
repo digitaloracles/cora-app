@@ -500,3 +500,69 @@ import Testing
     }
 }
 #endif
+
+@Suite struct AppUpdateTests {
+    func fixture() throws -> AppRelease {
+        let url = try #require(Bundle.module.url(forResource: "release", withExtension: "json", subdirectory: "Fixtures"))
+        return try AppUpdates.decode(Data(contentsOf: url))
+    }
+
+    @Test func comparesVersions() throws {
+        let v = { (text: String) in try #require(AppVersion(text)) }
+        #expect(try v("0.3.7") > v("0.3.6"))
+        #expect(try v("v0.3.10") > v("0.3.9"), "numbers compare as numbers, not text")
+        #expect(try v("0.4") == v("0.4.0"))
+        #expect(try v("1.0.0") > v("0.99.99"))
+        #expect(try v("v0.3.6") == v("0.3.6"))
+        #expect(try v("0.3.6-beta") == v("0.3.6"))
+        #expect(try v("v0.3.6").description == "0.3.6")
+        #expect(AppVersion("cora-box-137cfc6c6c06bec6") == nil)
+        #expect(AppVersion("") == nil)
+        #expect(AppVersion("0..1") == nil)
+        #expect(AppVersion("dev") == nil)
+    }
+
+    @Test func decodesTheLatestRelease() throws {
+        let release = try fixture()
+        #expect(release.tag == "v0.3.6")
+        #expect(release.version == AppVersion("0.3.6"))
+        #expect(release.page.absoluteString == "https://github.com/digitaloracles/cora-app/releases/tag/v0.3.6")
+        #expect(release.publishedAt != nil)
+        #expect(release.assets.map(\.name) == ["Cora.dmg", "Cora.zip"], "a broken asset is skipped, not fatal")
+        #expect(release.zip?.url.absoluteString == "https://github.com/digitaloracles/cora-app/releases/download/v0.3.6/Cora.zip")
+        #expect(release.download == release.dmg?.url)
+    }
+
+    @Test func offersOnlyANewerPublishedRelease() throws {
+        let release = try fixture()
+        #expect(AppUpdates.offer(release, installed: "0.3.5") == release)
+        #expect(AppUpdates.offer(release, installed: "0.2.19") == release)
+        #expect(AppUpdates.offer(release, installed: "0.3.6") == nil, "the same version is not an update")
+        #expect(AppUpdates.offer(release, installed: "0.3.7") == nil, "an older release is not an update")
+        #expect(AppUpdates.offer(release, installed: "dev") == release, "a build without a version takes the release")
+        var draft = release; draft.draft = true
+        #expect(AppUpdates.offer(draft, installed: "0.3.5") == nil)
+        var pre = release; pre.prerelease = true
+        #expect(AppUpdates.offer(pre, installed: "0.3.5") == nil)
+        var box = release; box.tag = "cora-box-137cfc6c6c06bec6"
+        #expect(AppUpdates.offer(box, installed: "0.3.5") == nil, "the agents' computer is not an app release")
+        var empty = release; empty.assets = []
+        #expect(AppUpdates.offer(empty, installed: "0.3.5") == nil, "nothing to download yet")
+    }
+
+    @Test func readsTheTagFromTheReleasePage() throws {
+        let page = try #require(URL(string: "https://github.com/digitaloracles/cora-app/releases/tag/v0.3.7"))
+        #expect(AppUpdates.tag(fromRedirect: page) == "v0.3.7")
+        #expect(AppUpdates.tag(fromRedirect: AppUpdates.latestPage) == nil)
+        let release = AppUpdates.release(tag: "v0.3.7")
+        #expect(release.zip?.url.absoluteString == "https://github.com/digitaloracles/cora-app/releases/download/v0.3.7/Cora.zip")
+        #expect(release.dmg?.url.absoluteString == "https://github.com/digitaloracles/cora-app/releases/download/v0.3.7/Cora.dmg")
+        #expect(AppUpdates.offer(release, installed: "0.3.6") == release)
+    }
+
+    @Test func readsAFeedFromTheEnvironment() async throws {
+        let url = try #require(Bundle.module.url(forResource: "release", withExtension: "json", subdirectory: "Fixtures"))
+        let release = try await AppUpdates.latest(installed: "0.3.5", environment: ["CORA_UPDATE_FEED": url.absoluteString])
+        #expect(release.tag == "v0.3.6")
+    }
+}
