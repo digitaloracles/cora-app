@@ -421,6 +421,22 @@ import Testing
         let env = try #require(plist["EnvironmentVariables"] as? [String: String])
         #expect(env["PORT"] == "4370")
         #expect(env["CORA_HOME"] == "/tmp/cora-local/home")
+        #expect(env["CORA_APP_BUILD"] == nil)
+    }
+
+    @Test func aNewAppOrANewLoginPathRewritesTheLaunchAgent() throws {
+        let space = LocalSpace(root: URL(fileURLWithPath: "/tmp/cora-local"))
+        let node = URL(fileURLWithPath: "/Applications/Cora.app/Contents/MacOS/cora-node")
+        let main = URL(fileURLWithPath: "/Applications/Cora.app/Contents/Resources/cora-server/src/main.js")
+        let old = try space.launchAgent(node: node, main: main)
+        let current = try space.launchAgent(node: node, main: main, userPath: ["/opt/homebrew/bin"], build: "0.3.6+29")
+        #expect(old != current, "a space made by an older app gets the login PATH")
+        #expect(current == (try space.launchAgent(node: node, main: main, userPath: ["/opt/homebrew/bin"], build: "0.3.6+29")), "the same app leaves the server running")
+        #expect(current != (try space.launchAgent(node: node, main: main, userPath: ["/opt/homebrew/bin"], build: "0.3.7+30")), "an update restarts it on the new code")
+        let plist = try #require(try PropertyListSerialization.propertyList(from: current, format: nil) as? [String: Any])
+        let env = try #require(plist["EnvironmentVariables"] as? [String: String])
+        #expect(env["CORA_APP_BUILD"] == "0.3.6+29")
+        #expect(env["PATH"]?.contains("/opt/homebrew/bin") == true)
     }
 
     @Test func machineStaysInItsOwnFoldersAndTheServerDrivesIt() throws {

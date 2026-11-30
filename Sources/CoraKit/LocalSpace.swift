@@ -158,11 +158,14 @@ public struct LocalSpace: Sendable {
     }
 
     /// The LaunchAgent: started at login, restarted if it stops, logs in the space's folder.
-    public func launchAgent(node: URL, main: URL, tools: URL? = nil, userPath: [String] = []) throws -> Data {
+    /// `build` is the app's own: a new app writes a different LaunchAgent, so the server restarts on its code and PATH.
+    public func launchAgent(node: URL, main: URL, tools: URL? = nil, userPath: [String] = [], build: String = "") throws -> Data {
+        var environment = serverEnvironment(tools: tools, userPath: userPath)
+        if !build.isEmpty { environment["CORA_APP_BUILD"] = build }
         let plist: [String: Any] = [
             "Label": LocalSpace.label,
             "ProgramArguments": ["/bin/sh", "-c", "set -a; . \"$0\"; set +a; exec \"$1\" --disable-warning=ExperimentalWarning \"$2\"", envFile.path, node.path, main.path],
-            "EnvironmentVariables": serverEnvironment(tools: tools, userPath: userPath),
+            "EnvironmentVariables": environment,
             "WorkingDirectory": root.path,
             "RunAtLoad": true,
             "KeepAlive": true,
