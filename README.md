@@ -41,7 +41,9 @@ The code lasts two minutes and works once. The device token is kept in the Keych
 
 ## Install
 
-Download `Cora.dmg` from the latest [release](https://github.com/digitaloracles/cora-app/releases/latest), open it and drag Cora into Applications. The app is universal (Apple silicon and Intel), signed with Developer ID and notarized by Apple. ## Updates
+Download `Cora.dmg` from the latest [release](https://github.com/digitaloracles/cora-app/releases/latest), open it and drag Cora into Applications. The app is universal (Apple silicon and Intel), signed with Developer ID and notarized by Apple.
+
+## Updates
 
 Cora looks for a newer version when it opens and every six hours, on the latest release of this repository (`api.github.com/repos/digitaloracles/cora-app/releases/latest`; when GitHub refuses the API, the tag the release page redirects to). Drafts, pre-releases and the `cora-box-*` releases of the agents' computer are never offered. A newer version shows:
 
