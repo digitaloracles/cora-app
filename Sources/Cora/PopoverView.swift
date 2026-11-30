@@ -22,6 +22,8 @@ struct PopoverView: View {
     @ObservedObject var store: SpaceStore
     /// The other spaces of this Mac: the switcher under the header (they are added in the window).
     var spaces: Spaces? = nil
+    /// A newer Cora, offered under the header.
+    var updater: Updater? = nil
     var openAgent: (String?) -> Void = { _ in }
     @State var tab: PopoverTab = .agents
     @State var threadQuery = ""
@@ -33,6 +35,7 @@ struct PopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let updater { UpdateBanner(updater: updater).padding(.horizontal, 10).padding(.bottom, 10) }
             if let spaces, spaces.stores.count > 1 || spaces.adding != nil {
                 SpaceSwitcher(spaces: spaces).padding(.horizontal, 10).padding(.bottom, 10)
             }
@@ -174,6 +177,11 @@ struct PopoverView: View {
                     Button(String(localized: "Open the panel")) { NSWorkspace.shared.open(connection.server) }
                     Button(String(localized: "Disconnect this Mac from \(connection.host)")) { Task { await store.disconnect() } }
                     Divider()
+                }
+                if let updater {
+                    Button(updater.newVersion.map { String(format: String(localized: "Update to Cora %@…"), $0) } ?? String(localized: "Check for Updates…")) { updater.checkFromMenu() }
+                } else {
+                    Button(String(localized: "Check for Updates…")) { Updater.shared.checkFromMenu() }
                 }
                 Button(String(localized: "Quit Cora")) { NSApp.terminate(nil) }
             } label: { Image(systemName: "ellipsis.circle") }
@@ -374,7 +382,7 @@ struct SpacesPopover: View {
     var openAgent: (String?) -> Void = { _ in }
 
     var body: some View {
-        PopoverView(store: spaces.current, spaces: spaces, openAgent: openAgent).id(ObjectIdentifier(spaces.current))
+        PopoverView(store: spaces.current, spaces: spaces, updater: Updater.shared, openAgent: openAgent).id(ObjectIdentifier(spaces.current))
     }
 }
 
