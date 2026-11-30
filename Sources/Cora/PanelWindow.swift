@@ -177,6 +177,28 @@ final class SideBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUID
 
     func back() { web.goBack() }
     func reload() { failure = nil; web.reload() }
+
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// Waits until the page has loaded (or failed), at most `seconds`.
+    func loaded(within seconds: Double) async {
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        guard web.isLoading else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            waiting.append(continuation)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                self?.finishWaiting()
+            }
+        }
+    }
+
+    private func finishWaiting() {
+        let done = waiting
+        waiting = []
+        for continuation in done { continuation.resume() }
+    }
+
     func openOutside() { if let url = web.url { NSWorkspace.shared.open(url) } }
 
     /// What the person typed in the bar: an address (https unless it says otherwise; http for this Mac's own names) or words to search.
@@ -220,9 +242,10 @@ final class SideBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUID
     func webViewDidClose(_ webView: WKWebView) { onClose() }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { failure = nil }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { failure = nil; finishWaiting() }
 
     private func failed(_ error: Error) {
+        finishWaiting()
         let code = (error as NSError).code
         guard code != NSURLErrorCancelled, code != 102 else { return }
         failure = error.localizedDescription

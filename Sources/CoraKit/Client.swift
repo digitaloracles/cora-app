@@ -130,6 +130,15 @@ public struct CoraClient: Sendable {
         return true
     }
 
+    /// What the app did with an agent's command on a page beside the panel.
+    public func answerPage(_ id: String, body: Data) async throws {
+        var call = request("/app/v1/pages/\(id)", method: "POST")
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.httpBody = body
+        let (data, response) = try await session.data(for: call)
+        try Self.check(data, response)
+    }
+
     public func signOut() async throws {
         let (data, response) = try await session.data(for: request("/app/v1/session", method: "DELETE"))
         try Self.check(data, response)
@@ -146,10 +155,12 @@ public struct CoraClient: Sendable {
 
     public func avatarURL(_ path: String) -> URL? { path.isEmpty ? nil : URL(string: server.absoluteString + path) }
 
-    /// The space's live events: every reasoning step of this person's agents, as it happens.
-    public func events() -> AsyncThrowingStream<ServerEvent, Error> {
+    /// The space's live events: every reasoning step of this person's agents, as it happens. With `pages`, also the
+    /// agents' commands for the pages this app shows beside the panel.
+    public func events(pages: Bool = false) -> AsyncThrowingStream<ServerEvent, Error> {
         var request = request("/app/v1/events")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if pages { request.setValue("1", forHTTPHeaderField: "X-Cora-Pages") }
         request.timeoutInterval = 24 * 3600
         let session = self.session
         return AsyncThrowingStream { continuation in
@@ -224,6 +235,8 @@ public struct ServerEvent: Decodable, Sendable {
     public var total: Int
     /// On `choice` events: the question asked or answered (`status` open or answered).
     public var choiceId: String
+    /// The event as it came, for the kinds the app reads whole (an agent's command for a page).
+    public var payload = ""
 
     public struct TraceSummary: Decodable, Sendable, Hashable {
         public var id: String
@@ -254,5 +267,9 @@ public struct ServerEvent: Decodable, Sendable {
         choiceId = c.text(.choiceId)
     }
 
-    public static func decode(_ text: String) -> ServerEvent? { try? JSONDecoder().decode(ServerEvent.self, from: Data(text.utf8)) }
+    public static func decode(_ text: String) -> ServerEvent? {
+        guard var event = try? JSONDecoder().decode(ServerEvent.self, from: Data(text.utf8)) else { return nil }
+        if event.type == "page-command" { event.payload = text }
+        return event
+    }
 }

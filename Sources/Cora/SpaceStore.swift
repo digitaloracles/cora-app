@@ -296,7 +296,7 @@ final class SpaceStore: ObservableObject {
             var delay: UInt64 = 2
             while !Task.isCancelled {
                 do {
-                    for try await event in client.events() {
+                    for try await event in client.events(pages: true) {
                         delay = 2
                         self?.receive(event)
                     }
@@ -313,6 +313,7 @@ final class SpaceStore: ObservableObject {
     func receive(_ event: ServerEvent) {
         switch event.type {
         case "hello": streamOnline = true
+        case "page-command": if let client { PageBridge.shared.receive(event.payload, client: client) }
         case "access-revoked": revoked("")
         case "trace":
             if event.event == "step", let step = event.step, !event.traceId.isEmpty {

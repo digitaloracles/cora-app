@@ -18,6 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menu = MainMenu(browser: panel.browser)
+        PageBridge.shared.browser = panel.browser
+        PageBridge.shared.reveal = { [weak self] in
+            guard let self, self.window?.isVisible != true else { return }
+            self.showWindow(agent: nil)
+        }
         menu?.install()
         status = StatusItemController(spaces: spaces)
         status?.openWindow = { [weak self] id in self?.showWindow(agent: id) }
