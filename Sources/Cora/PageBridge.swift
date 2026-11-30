@@ -15,6 +15,38 @@ final class PageBridge {
 
     struct Agent { let name: String; let color: String }
 
+    /// The spaces whose agents may drive these pages: each hears what the browser beside the panel shows.
+    private var clients: [String: CoraClient] = [:]
+    private var reporting: Task<Void, Never>?
+    private var windowWatch: [NSObjectProtocol] = []
+    var windowVisible: () -> Bool = { false }
+
+    /// A space's stream is up: from now on it hears what is open beside the panel.
+    func connected(_ client: CoraClient) {
+        clients[client.server.absoluteString] = client
+        if windowWatch.isEmpty {
+            let center = NotificationCenter.default
+            windowWatch = [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification].map { name in
+                center.addObserver(forName: name, object: nil, queue: .main) { _ in Task { @MainActor in PageBridge.shared.report() } }
+            }
+        }
+        report()
+    }
+
+    /// Tells the spaces, a moment after it changes, which tabs are open beside the panel and whether the window is up.
+    func report() {
+        reporting?.cancel()
+        reporting = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, !Task.isCancelled else { return }
+            let tabs: [[String: Any]] = (self.browser?.pages ?? []).map { page in
+                ["title": page.web.title ?? "", "url": page.web.url?.absoluteString ?? "", "shown": page === self.browser?.current]
+            }
+            guard let body = try? JSONSerialization.data(withJSONObject: ["tabs": tabs, "window": self.windowVisible()] as [String: Any]) else { return }
+            for client in self.clients.values { try? await client.reportPages(body) }
+        }
+    }
+
     struct Failure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -79,8 +111,9 @@ final class PageBridge {
         case "click":
             let point = try await target(page, args)
             await show(page, agent: agent, tool: String(localized: "clicks"), at: point)
+            await press(page)
             let clicked = try await run(page, PageBridge.clickScript, ["x": point.x, "y": point.y])
-            await pulse(page)
+            await rest(page)
             await page.loaded(within: 10)
             return ["clicked": clicked, "url": page.web.url?.absoluteString ?? "", "title": page.web.title ?? ""]
         case "type":
@@ -108,10 +141,11 @@ final class PageBridge {
             return describe(page, in: browser)
         case "eval":
             guard let script = args["script"] as? String, !script.isEmpty else { throw Failure("eval needs a script") }
-            await show(page, agent: agent, tool: "JavaScript", at: nil)
+            await show(page, agent: agent, tool: String(localized: "looks at the page"), at: nil)
             return try await evaluate(page, script)
         case "snapshot":
             await page.loaded(within: 15)
+            await show(page, agent: agent, tool: String(localized: "looks"), at: nil)
             let configuration = WKSnapshotConfiguration()
             configuration.snapshotWidth = NSNumber(value: Double(min(page.web.bounds.width, 1280)))
             let image = try await page.web.takeSnapshot(configuration: configuration)
@@ -169,26 +203,33 @@ final class PageBridge {
         return CGPoint(x: x, y: y)
     }
 
-    /// The agent's cursor glides to the point (or to the middle of the page) and lands there.
+    /// The agent's cursor glides to the point (or to the middle of the page) and lands there. It lives on a layer of
+    /// its own above the page, so it stays when a click takes the page somewhere else.
     private func show(_ page: SideBrowser, agent: Agent, tool: String, at point: CGPoint?) async {
-        _ = try? await page.web.callAsyncJavaScript(PageBridge.cursorScript, arguments: [:], in: nil, contentWorld: world)
+        let layer = page.cursorLayer()
+        await layer.ready()
         let size = page.web.bounds.size
         let spot = point ?? CGPoint(x: size.width * 0.62, y: size.height * 0.4)
-        _ = try? await page.web.callAsyncJavaScript("return window.__cora.move(x, y, color, name, tool)", arguments: ["x": spot.x, "y": spot.y, "color": agent.color, "name": agent.name, "tool": tool], in: nil, contentWorld: world)
+        _ = try? await layer.callAsyncJavaScript("return window.__cora.move(x, y, color, name, tool)", arguments: ["x": spot.x, "y": spot.y, "color": agent.color, "name": agent.name, "tool": tool], in: nil, contentWorld: .page)
     }
 
-    private func pulse(_ page: SideBrowser) async {
-        _ = try? await page.web.callAsyncJavaScript("window.__cora && window.__cora.pulse(); window.__cora && window.__cora.rest()", arguments: [:], in: nil, contentWorld: world)
+    /// The click: the arrow presses down and a wave of the agent's color spreads from its tip.
+    private func press(_ page: SideBrowser) async {
+        _ = try? await page.cursor?.callAsyncJavaScript("return window.__cora && window.__cora.click()", arguments: [:], in: nil, contentWorld: .page)
+    }
+
+    private func rest(_ page: SideBrowser) async {
+        _ = try? await page.cursor?.callAsyncJavaScript("window.__cora && window.__cora.rest()", arguments: [:], in: nil, contentWorld: .page)
     }
 
     static let cursorScript = #"""
 (() => {
   if (window.__cora) return;
-  const TURN = -133, BREATHE = 2600, IDLE = 5000;
+  const TURN = -133, BREATHE = 2600, IDLE = 30000;
   const wrap = (angle) => ((angle + 180) % 360 + 360) % 360 - 180;
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let root = null, arrow = null, pill = null, ring = 0, frame = 0, hide = 0, running = false, waiters = [];
+  let root = null, arrow = null, press = null, pill = null, ring = 0, frame = 0, hide = 0, running = false, waiters = [], placed = false;
   const at = { x: innerWidth - 24, y: innerHeight * 0.35 }, speed = { x: 0, y: 0 };
   let target = null, angle = 0, lean = 0, travelled = 0;
 
@@ -205,7 +246,7 @@ final class PageBridge {
       root.setAttribute("aria-hidden", "true");
       root.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;will-change:transform;transition:opacity 280ms ease;opacity:0";
       const style = document.createElement("style");
-      style.textContent = "@keyframes cora-land{0%{transform:translate(-50%,-50%) scale(.4);opacity:.85}to{transform:translate(-50%,-50%) scale(2.6);opacity:0}}";
+      style.textContent = "@keyframes cora-land{0%{transform:translate(-50%,-50%) scale(.4);opacity:.85}to{transform:translate(-50%,-50%) scale(2.6);opacity:0}}@keyframes cora-wave{0%{transform:translate(-50%,-50%) scale(.15);opacity:.7}to{transform:translate(-50%,-50%) scale(1);opacity:0}}";
       root.append(style);
       arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       arrow.setAttribute("width", "22"); arrow.setAttribute("height", "22"); arrow.setAttribute("viewBox", "0 0 20 20");
@@ -213,7 +254,10 @@ final class PageBridge {
       arrow.innerHTML = '<path d="M3.3 2.6c-.4-.2-.8.2-.7.6l5.1 14.1c.2.4.8.4.9 0l1.9-5.6c.1-.3.3-.5.6-.6l5.6-1.9c.4-.1.4-.7 0-.9L3.3 2.6Z" stroke="#f2efe8" stroke-width="1.3" stroke-linejoin="round"/>';
       pill = document.createElement("div");
       pill.style.cssText = "position:absolute;left:17px;top:18px;display:flex;align-items:center;gap:4px;white-space:nowrap;border-radius:999px;border-top-left-radius:3px;padding:3px 8px;font:600 11px/1 -apple-system,BlinkMacSystemFont,'Helvetica Neue',sans-serif;letter-spacing:0";
-      root.append(arrow, pill);
+      press = document.createElement("span");
+      press.style.cssText = "display:block;width:22px;height:22px;transform-origin:3px 3px";
+      press.append(arrow);
+      root.append(press, pill);
       (document.body || document.documentElement).append(root);
     }
     if (!root.isConnected) (document.body || document.documentElement).append(root);
@@ -283,6 +327,7 @@ final class PageBridge {
     /** Moves the agent's cursor to (x, y) in the viewport; resolves when it has landed. */
     move(x, y, color, name, tool) {
       build(color, name, tool);
+      if (!placed) { placed = true; at.x = Math.max(24, innerWidth - 24); at.y = innerHeight * 0.35; paint(); }
       clearTimeout(hide);
       root.style.opacity = "1";
       target = { x, y };
@@ -295,6 +340,23 @@ final class PageBridge {
       });
     },
     pulse() { land(); },
+    /** The click: the arrow presses down and springs back while a full wave of the agent's color spreads from its tip. */
+    click() {
+      if (!root) return Promise.resolve();
+      clearTimeout(hide);
+      root.style.opacity = "1";
+      if (reduced) return Promise.resolve();
+      const color = root.dataset.color;
+      press.animate([{ transform: "scale(1)" }, { transform: "scale(.7)", offset: 0.35 }, { transform: "scale(1.12)", offset: 0.7 }, { transform: "scale(1)" }], { duration: 360, easing: "cubic-bezier(.3,.7,.2,1)" });
+      const wave = document.createElement("span");
+      wave.style.cssText = `position:absolute;left:3px;top:3px;width:84px;height:84px;border-radius:50%;pointer-events:none;background:radial-gradient(circle, ${color}e6 0%, ${color}8c 38%, ${color}33 62%, ${color}00 72%);animation:cora-wave .7s cubic-bezier(.2,.7,.1,1) both`;
+      const edge = document.createElement("span");
+      edge.style.cssText = `position:absolute;left:3px;top:3px;width:30px;height:30px;border-radius:50%;border:2.5px solid ${color};animation:cora-land .75s cubic-bezier(.2,.7,.1,1) 90ms both`;
+      root.insertBefore(edge, press);
+      root.insertBefore(wave, edge);
+      setTimeout(() => { wave.remove(); edge.remove(); }, 900);
+      return new Promise((resolve) => setTimeout(resolve, 150));
+    },
     rest() { clearTimeout(hide); hide = setTimeout(() => { if (root) root.style.opacity = "0"; }, IDLE); },
   };
 })();

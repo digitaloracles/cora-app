@@ -139,6 +139,15 @@ public struct CoraClient: Sendable {
         try Self.check(data, response)
     }
 
+    /// What this app shows beside the panel (its tabs, whether its window is up), for the agents that may drive it.
+    public func reportPages(_ body: Data) async throws {
+        var call = request("/app/v1/pages/state", method: "POST")
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.httpBody = body
+        let (data, response) = try await session.data(for: call)
+        try Self.check(data, response)
+    }
+
     public func signOut() async throws {
         let (data, response) = try await session.data(for: request("/app/v1/session", method: "DELETE"))
         try Self.check(data, response)

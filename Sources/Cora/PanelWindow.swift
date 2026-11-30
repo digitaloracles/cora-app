@@ -101,16 +101,18 @@ final class PanelBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         page.onNewTab = { [weak self] url in self?.newTab(url) }
         pages.append(page)
         current = page
+        PageBridge.shared.report()
         return page
     }
 
-    func select(_ page: SideBrowser) { current = page }
+    func select(_ page: SideBrowser) { current = page; PageBridge.shared.report() }
 
     func close(_ page: SideBrowser) {
         guard let index = pages.firstIndex(where: { $0 === page }) else { return }
         page.stop()
         pages.remove(at: index)
         if current === page { current = pages.isEmpty ? nil : pages[min(index, pages.count - 1)] }
+        PageBridge.shared.report()
     }
 
     func closeCurrent() { if let current { close(current) } }
@@ -119,6 +121,7 @@ final class PanelBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         for page in pages { page.stop() }
         pages = []
         current = nil
+        PageBridge.shared.report()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
@@ -138,6 +141,38 @@ struct WebPanel: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {}
 }
 
+/// A clear layer above a page beside the panel, where an agent's cursor moves: clicks and scrolls go through it to the page.
+final class CursorLayer: WKWebView {
+    private var loaded = false
+    private var watch: NSKeyValueObservation?
+
+    init() {
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.addUserScript(WKUserScript(source: PageBridge.cursorScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        super.init(frame: .zero, configuration: configuration)
+        setValue(false, forKey: "drawsBackground")
+        underPageBackgroundColor = .clear
+        setAccessibilityElement(false)
+        watch = observe(\.isLoading) { [weak self] web, _ in let done = !web.isLoading; Task { @MainActor in if done { self?.loaded = true } } }
+        loadHTMLString("<!doctype html><html><head><meta name=viewport content='width=device-width'><style>html,body{margin:0;height:100%;background:transparent;overflow:hidden}</style></head><body></body></html>", baseURL: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var acceptsFirstResponder: Bool { false }
+
+    /// Waits for its page (at most two seconds) before the cursor moves on it.
+    func ready() async {
+        for _ in 0..<40 where !loaded { try? await Task.sleep(nanoseconds: 50_000_000) }
+        for _ in 0..<20 {
+            if (try? await callAsyncJavaScript("return Boolean(window.__cora)", arguments: [:], in: nil, contentWorld: .page)) as? Bool == true { return }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+}
+
 /// The page beside the panel: its own history, the panel's cookies, and the way out to the person's browser.
 @MainActor
 final class SideBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
@@ -146,6 +181,8 @@ final class SideBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUID
     @Published private(set) var title = ""
     @Published private(set) var address = ""
     @Published private(set) var failure: String?
+    /// The layer above the page where an agent's cursor moves, made the first time an agent acts here.
+    @Published private(set) var cursor: CursorLayer?
     let web: WKWebView
     var onClose: () -> Void = {}
     var onNewTab: (URL) -> Void = { _ in }
@@ -162,8 +199,8 @@ final class SideBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUID
         observers = [
             web.observe(\.canGoBack) { [weak self] web, _ in let value = web.canGoBack; Task { @MainActor in self?.canGoBack = value } },
             web.observe(\.isLoading) { [weak self] web, _ in let value = web.isLoading; Task { @MainActor in self?.loading = value } },
-            web.observe(\.title) { [weak self] web, _ in let value = web.title ?? ""; Task { @MainActor in self?.title = value } },
-            web.observe(\.url) { [weak self] web, _ in let value = SideBrowser.shown(web.url); Task { @MainActor in self?.address = value } },
+            web.observe(\.title) { [weak self] web, _ in let value = web.title ?? ""; Task { @MainActor in self?.title = value; PageBridge.shared.report() } },
+            web.observe(\.url) { [weak self] web, _ in let value = SideBrowser.shown(web.url); Task { @MainActor in self?.address = value; PageBridge.shared.report() } },
         ]
     }
 
@@ -173,6 +210,13 @@ final class SideBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUID
         let port = url.port.map { ":\($0)" } ?? ""
         let path = url.path == "/" ? "" : url.path
         return host + port + path
+    }
+
+    func cursorLayer() -> CursorLayer {
+        if let cursor { return cursor }
+        let layer = CursorLayer()
+        cursor = layer
+        return layer
     }
 
     func back() { web.goBack() }
@@ -469,6 +513,7 @@ struct SidePage: View {
             ZStack {
                 WebPanel(web: page.web)
                 if let failure = page.failure { PanelProblem(message: failure, retry: page.reload) }
+                if let cursor = page.cursor { WebPanel(web: cursor).allowsHitTesting(false).accessibilityHidden(true) }
             }
         }
         .accessibilityIdentifier("side-page-area")

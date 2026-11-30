@@ -312,7 +312,9 @@ final class SpaceStore: ObservableObject {
 
     func receive(_ event: ServerEvent) {
         switch event.type {
-        case "hello": streamOnline = true
+        case "hello":
+            streamOnline = true
+            if let client { PageBridge.shared.connected(client) }
         case "page-command": if let client { PageBridge.shared.receive(event.payload, client: client) }
         case "access-revoked": revoked("")
         case "trace":
