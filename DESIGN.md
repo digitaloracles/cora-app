@@ -53,6 +53,7 @@ SF Pro only; digits `monospacedDigit()`. Monospaced design only for tool names, 
 
 ## Components
 
+- **App icon**: the usecora.space halftone planet in black on a white tile, the panel's logo (`design/app-icon.svg`, planet at 80% of the tile). iOS `AppIcon.appiconset/AppIcon.png` is the full 1024 tile (the system masks it) and `Mark.png` its 512 copy; macOS `Resources/AppIcon.png` puts it on Apple's grid (824 pt rounded rectangle, radius 185, in 1024, soft shadow), from which `build-app.sh` makes the `.icns`.
 - **Main menu** (`MainMenu`): while the window is open the app is a regular app and shows its own menus: Cora (About, Services, Hide, Hide Others, Show All, Quit), Edit (Undo, Redo, Cut, Copy, Paste, Select All, for the panel's fields), View (Reload ⌘R, Back ⌘[, Forward ⌘], Actual Size ⌘0, Zoom In ⌘+, Zoom Out ⌘-, Enter Full Screen), Window (Minimize, Zoom, Close ⌘W, Bring All to Front) and Help (Cora Guide, usecora.space/docs). View commands act on the panel's web view.
 - **Menu bar label**: the Cora sphere (template image) with the number of working agents small at its top right, then the pinned quotas; 55% opacity while not connected or failing.
 - **Agent row** (`AgentRow`): avatar 30, name, state badge, today's tokens on the right; second line is the live step, else the live thread name, else model and 7-day tokens.
