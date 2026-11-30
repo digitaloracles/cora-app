@@ -206,3 +206,29 @@
 "Already on this Mac: %@" = "Già su questo Mac: %@";
 "None chosen" = "Nessuno scelto";
 "Installing %@…" = "Installo %@…";
+
+/* Main menu, while the window is open */
+"About Cora" = "Informazioni su Cora";
+"Services" = "Servizi";
+"Hide Cora" = "Nascondi Cora";
+"Hide Others" = "Nascondi altre";
+"Show All" = "Mostra tutte";
+"Edit" = "Modifica";
+"Undo" = "Annulla";
+"Redo" = "Ripeti";
+"Cut" = "Taglia";
+"Copy" = "Copia";
+"Paste" = "Incolla";
+"Select All" = "Seleziona tutto";
+"View" = "Vista";
+"Actual Size" = "Dimensioni reali";
+"Zoom In" = "Ingrandisci";
+"Zoom Out" = "Riduci";
+"Enter Full Screen" = "Attiva modalità a tutto schermo";
+"Window" = "Finestra";
+"Minimize" = "Contrai";
+"Zoom" = "Ridimensiona";
+"Close" = "Chiudi";
+"Bring All to Front" = "Porta tutto in primo piano";
+"Help" = "Aiuto";
+"Cora Guide" = "Guida di Cora";

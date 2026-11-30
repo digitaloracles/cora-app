@@ -70,6 +70,9 @@ jobs:
           case "$REQ" in *'subject.OU] = "89J2AG5K92"'*) ;; *) echo "designated requirement is not pinned to the team"; exit 1;; esac
       - name: Render previews
         run: build/Cora.app/Contents/MacOS/Cora --render-preview "$RUNNER_TEMP/previews"
+      - name: Menu bar with the window open
+        continue-on-error: true
+        run: scripts/menu-shot.sh "$RUNNER_TEMP/previews/menu"
       - name: Cora server dependencies
         run: npm ci --prefix cora --no-audit --no-fund
       - name: End-to-end against a real Cora server
