@@ -33,6 +33,8 @@ final class PanelBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     /// The pages the panel opened in new tabs (an agent's desktop, a shared link, a site), as tabs beside it in the window.
     @Published private(set) var pages: [SideBrowser] = []
     @Published private(set) var current: SideBrowser?
+    /// Whether the browser beside the panel is on screen: hiding it keeps its tabs.
+    @Published private(set) var sideShown = true
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var loading = false
@@ -101,11 +103,21 @@ final class PanelBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         page.onNewTab = { [weak self] url in self?.newTab(url) }
         pages.append(page)
         current = page
+        sideShown = true
         PageBridge.shared.report()
         return page
     }
 
-    func select(_ page: SideBrowser) { current = page; PageBridge.shared.report() }
+    func select(_ page: SideBrowser) { current = page; sideShown = true; PageBridge.shared.report() }
+
+    /// The bar's browser button: a first tab when there is none, otherwise shows or hides the tabs beside the panel.
+    func toggleSide() {
+        if pages.isEmpty { newTab(); return }
+        sideShown.toggle()
+        PageBridge.shared.report()
+    }
+
+    var sideVisible: Bool { sideShown && current != nil }
 
     func close(_ page: SideBrowser) {
         guard let index = pages.firstIndex(where: { $0 === page }) else { return }
@@ -420,7 +432,7 @@ struct PanelArea: View {
                 if let failure = browser.failure { PanelProblem(message: failure, retry: browser.reload) }
             }
             .frame(minWidth: 380, maxWidth: .infinity)
-            if let current = browser.current {
+            if browser.sideShown, let current = browser.current {
                 VStack(spacing: 0) {
                     PageTabs(browser: browser)
                     SidePage(page: current, close: { browser.close(current) })
@@ -503,7 +515,7 @@ struct SidePage: View {
                     .onChange(of: page.address) { _, value in if !typing { typed = value } }
                     .padding(.horizontal, 4)
                     .accessibilityIdentifier("side-address")
-                bar("safari", String(localized: "Open in the browser"), enabled: page.web.url != nil, page.openOutside)
+                bar("safari", String(localized: "Open the page in your browser"), enabled: page.web.url != nil, page.openOutside)
                 bar("xmark.circle", String(localized: "Close the page"), enabled: true, close)
             }
             .padding(.horizontal, 8)
@@ -547,9 +559,10 @@ struct TopBar: View {
             UpdateChip(updater: Updater.shared)
             if model.screen == .panel, let target = model.target {
                 Text(verbatim: address(target)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                bar("safari", String(localized: "Open in the browser"), enabled: browser.web.url != nil) {
+                bar("safari", String(localized: "Open the panel in your browser"), enabled: browser.web.url != nil) {
                     if let url = browser.web.url { NSWorkspace.shared.open(url) }
                 }
+                BrowserToggle(browser: browser)
             }
         }
         .padding(.horizontal, 12)
@@ -606,6 +619,32 @@ struct TopBar: View {
     func bar(_ symbol: String, _ help: String, enabled: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).font(.system(size: 12, weight: .medium)).frame(width: 26, height: 24) }
             .buttonStyle(.borderless).disabled(!enabled).help(help).accessibilityLabel(help)
+    }
+}
+
+/// The bar's button for the browser beside the panel: opens a first tab, then shows or hides the tabs; raised while they are on screen.
+struct BrowserToggle: View {
+    @ObservedObject var browser: PanelBrowser
+
+    var body: some View {
+        let shown = browser.sideVisible
+        let help = shown ? String(localized: "Hide the browser beside the panel") : String(localized: "Open the browser beside the panel")
+        Button(action: browser.toggleSide) {
+            HStack(spacing: 5) {
+                Image(systemName: "sidebar.right").font(.system(size: 12, weight: .medium))
+                Text("Browser").font(.system(size: 11, weight: .semibold))
+                if !browser.pages.isEmpty {
+                    Text(verbatim: "\(browser.pages.count)").font(.system(size: 10, weight: .semibold)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 9).frame(height: 24)
+            .background(Capsule().fill(Color.primary.opacity(shown ? 0.12 : 0.05)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.borderless)
+        .help(help).accessibilityLabel(help)
+        .accessibilityIdentifier("browser-toggle")
+        .accessibilityAddTraits(shown ? [.isButton, .isSelected] : .isButton)
     }
 }
 

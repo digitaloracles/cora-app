@@ -169,7 +169,6 @@
 "Forward" = "Avanti";
 "Stop" = "Interrompi";
 "Reload" = "Ricarica";
-"Open in the browser" = "Apri nel browser";
 "Create a space on this Mac…" = "Crea uno space su questo Mac…";
 "Connect a remote space…" = "Collega uno space remoto…";
 "Choose the space" = "Scegli lo space";
@@ -264,3 +263,9 @@
 "scrolls" = "scorre";
 "looks" = "guarda";
 "looks at the page" = "esamina la pagina";
+"Open the panel in your browser" = "Apri il pannello nel tuo browser";
+"Open the page in your browser" = "Apri la pagina nel tuo browser";
+"Open the browser beside the panel" = "Apri il browser accanto al pannello";
+"Hide the browser beside the panel" = "Nascondi il browser accanto al pannello";
+"Browser Beside the Panel" = "Browser accanto al pannello";
+"Browser" = "Browser";
