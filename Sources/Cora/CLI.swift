@@ -5,7 +5,7 @@ import SwiftUI
 /// The app from the command line: connect, read, watch the live stream, render its views. Used by CI and for checks.
 enum CLI {
     enum Command {
-        case connect(String), print(String?), spaces, watch(TimeInterval), disconnect(String?), renderPreview(String), renderLive(String), version, answer(String, Int)
+        case connect(String), print(String?), spaces, watch(TimeInterval), disconnect(String?), renderPreview(String), renderLive(String), version, answer(String, Int), checkUpdate, installUpdate(String?)
     }
 
     static func command(_ arguments: [String]) -> Command? {
@@ -20,6 +20,8 @@ enum CLI {
         case "--render-preview": return value.map(Command.renderPreview)
         case "--render-live": return value.map(Command.renderLive)
         case "--version": return .version
+        case "--check-update": return .checkUpdate
+        case "--install-update": return .installUpdate(value)
         case "--answer":
             guard let id = value, let index = arguments.dropFirst(2).first.flatMap({ Int($0) }) else { return nil }
             return .answer(id, index)
@@ -33,6 +35,24 @@ enum CLI {
             switch command {
             case .version:
                 Swift.print(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
+            case .checkUpdate:
+                let installed = Updater.bundleVersion
+                let release = try await AppUpdates.latest(installed: installed)
+                Swift.print("installed \(installed), latest \(release.tag)")
+                if let update = AppUpdates.offer(release, installed: installed) {
+                    Swift.print("update available: \(update.version?.description ?? update.tag) \(update.zip?.url.absoluteString ?? update.download.absoluteString)")
+                } else {
+                    Swift.print("up to date")
+                }
+            case .installUpdate(let path):
+                let installed = Updater.bundleVersion
+                let target = path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Bundle.main.bundleURL
+                let release = try await AppUpdates.latest(installed: installed)
+                guard let update = AppUpdates.offer(release, installed: installed) else { Swift.print("up to date (\(installed), latest \(release.tag))"); break }
+                guard Updater.replaceable(target) else { throw ClientError.http(403, "\(target.path) cannot be replaced: download \(update.download.absoluteString)") }
+                let app = try await Updater.install(update, into: target) { phase in Swift.print("update: \(phase)"); fflush(stdout) }
+                let now = Bundle(url: app).flatMap { NSDictionary(contentsOf: $0.bundleURL.appendingPathComponent("Contents/Info.plist")) }?["CFBundleShortVersionString"] as? String ?? "?"
+                Swift.print("installed \(now) into \(app.path), signature checked against \(AppUpdates.requirement)")
             case .connect(let text):
                 guard let url = URL(string: text) else { throw ConnectLink.Problem.notACoraLink }
                 let link = try ConnectLink.parse(url)
@@ -217,6 +237,15 @@ enum CLI {
                              to: folder.appendingPathComponent("plans-page-focused-\(name).png"))
                 selection.plans.focused = nil
             }
+            let release = AppUpdates.release(tag: "v0.3.7")
+            let phases: [(String, Updater.Phase)] = [("", .idle), ("-installing", .installing), ("-failed", .failed(String(localized: "The download is not Cora.")))]
+            for (label, phase) in phases {
+                let updater = Updater(preview: release, installed: "0.3.6", phase: phase)
+                try snapshot(PopoverView(store: store, updater: updater, tab: .agents).environment(\.isStaticPreview, true), width: 360, height: nil, appearance: appearance,
+                             to: folder.appendingPathComponent("popover-update\(label)-\(name).png"))
+            }
+            try snapshot(UpdateChip(updater: Updater(preview: release, installed: "0.3.6")).padding(8), width: 160, height: 40, appearance: appearance,
+                         to: folder.appendingPathComponent("window-update-chip-\(name).png"))
             let asking = SpaceStore(preview: Samples.asking)
             try snapshot(PopoverView(store: asking, tab: .agents).environment(\.isStaticPreview, true), width: 360, height: nil, appearance: appearance,
                          to: folder.appendingPathComponent("popover-questions-\(name).png"))

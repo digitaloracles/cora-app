@@ -70,10 +70,38 @@ jobs:
           case "$REQ" in *'subject.OU] = "89J2AG5K92"'*) ;; *) echo "designated requirement is not pinned to the team"; exit 1;; esac
       - name: Render previews
         run: build/Cora.app/Contents/MacOS/Cora --render-preview "$RUNNER_TEMP/previews"
+      - name: Menu bar with the window open
+        continue-on-error: true
+        run: scripts/menu-shot.sh "$RUNNER_TEMP/previews/menu"
       - name: Cora server dependencies
         run: npm ci --prefix cora --no-audit --no-fund
       - name: End-to-end against a real Cora server
         run: node scripts/e2e.mjs build/Cora.app cora "$RUNNER_TEMP/e2e"
+      - name: Update from the release page
+        env:
+          CORA_UPDATE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # An older copy of this build finds the latest release, installs its signed Cora.zip over itself and is
+          # then that release, signed by the team and accepted by Gatekeeper; this build, not older than the latest
+          # release, finds nothing to install.
+          OUT="$RUNNER_TEMP/previews/update"
+          OLD="$RUNNER_TEMP/update/Cora.app"
+          mkdir -p "$OUT" "$(dirname "$OLD")"
+          ditto build/Cora.app "$OLD"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.0.1" "$OLD/Contents/Info.plist"
+          codesign --force --sign - "$OLD"
+          "$OLD/Contents/MacOS/Cora" --check-update | tee "$OUT/check-before.txt"
+          grep -q '^update available: ' "$OUT/check-before.txt"
+          "$OLD/Contents/MacOS/Cora" --install-update "$OLD" | tee "$OUT/install.txt"
+          LATEST="$(curl -fsSL -H "Authorization: Bearer $CORA_UPDATE_GITHUB_TOKEN" https://api.github.com/repos/${{ github.repository }}/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
+          NOW="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$OLD/Contents/Info.plist")"
+          echo "latest $LATEST, installed $NOW" | tee -a "$OUT/install.txt"
+          [ "v$NOW" = "$LATEST" ] || { echo "the update did not install the latest release"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$OLD" 2>&1 | tee -a "$OUT/install.txt"
+          spctl -a -vvv -t exec "$OLD" 2>&1 | tee -a "$OUT/install.txt"
+          grep -q 'source=Notarized Developer ID' "$OUT/install.txt" || { echo "Gatekeeper does not accept the installed update"; exit 1; }
+          build/Cora.app/Contents/MacOS/Cora --check-update | tee "$OUT/check-current.txt"
+          grep -q '^up to date' "$OUT/check-current.txt"
       - name: Notarize and package
         if: github.event_name != 'pull_request'
         env:

@@ -354,8 +354,7 @@ final class LocalSpaceController: ObservableObject {
     /// Starts the LaunchAgent when it is not loaded or points to another copy of the app, then waits for the panel.
     func start() async throws {
         linkNode()
-        let userPath = await Task.detached { Self.loginPath() }.value
-        let data = try space.launchAgent(node: Self.node, main: Self.main, tools: Self.tools, userPath: userPath)
+        let data = try await launchAgent()
         let file = LocalSpace.launchAgentFile
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let domain = "gui/\(getuid())"
@@ -380,14 +379,26 @@ final class LocalSpaceController: ObservableObject {
         throw Problem.timeout
     }
 
-    /// Brings the space back after a restart of the app: the VM first, then the server when it does not answer.
+    /// Brings the space back after a restart of the app: the VM first, then the server when it does not answer
+    /// or runs with another LaunchAgent: an older app, or a space made before the login PATH reached the server.
     func ensureRunning() async {
         guard exists, Self.bundled else { return }
         if (try? await capture(Self.colima, ["status", LocalSpace.vmProfile], environment: vmEnvironment).code) != 0 {
             _ = try? await run(Self.colima, ["start", LocalSpace.vmProfile, "--activate=false"], environment: vmEnvironment)
         }
-        if await answers() { return }
+        if await answers(), let data = try? await launchAgent(), (try? Data(contentsOf: LocalSpace.launchAgentFile)) == data { return }
         try? await start()
+    }
+
+    /// The LaunchAgent this copy of the app wants: its build, and the login shell PATH where the person's CLIs are.
+    private func launchAgent() async throws -> Data {
+        let userPath = await Task.detached { Self.loginPath() }.value
+        return try space.launchAgent(node: Self.node, main: Self.main, tools: Self.tools, userPath: userPath, build: Self.build)
+    }
+
+    static var build: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        return "\(info["CFBundleShortVersionString"] as? String ?? "")+\(info["CFBundleVersion"] as? String ?? "")"
     }
 
     func answers() async -> Bool {

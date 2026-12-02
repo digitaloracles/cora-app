@@ -224,6 +224,7 @@ struct TopBar: View {
                 }
             }
             Spacer(minLength: 8)
+            UpdateChip(updater: Updater.shared)
             if model.screen == .panel, let target = model.target {
                 Text(verbatim: address(target)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 bar("safari", String(localized: "Open in the browser"), enabled: browser.web.url != nil) {
