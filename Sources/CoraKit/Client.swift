@@ -62,6 +62,7 @@ public struct CoraClient: Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("1", forHTTPHeaderField: "X-Cora")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !Compatibility.appVersion.isEmpty { request.setValue(Compatibility.appVersion, forHTTPHeaderField: "X-Cora-App-Version") }
         request.cachePolicy = .reloadIgnoringLocalCacheData
         return request
     }

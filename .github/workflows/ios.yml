@@ -6,6 +6,9 @@ on:
     paths: ["ios/**", "Sources/CoraKit/**", "Package.swift", ".github/workflows/ios.yml"]
   workflow_dispatch:
     inputs:
+      cora_ref:
+        description: digitaloracles/cora ref for the update checks
+        default: main
       language:
         description: Language of the simulator screenshots
         type: choice
@@ -122,6 +125,44 @@ jobs:
         with:
           name: ios-screenshots
           path: build/screenshots
+          if-no-files-found: warn
+
+  updates:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CORA_REF: ${{ inputs.cora_ref || 'main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: digitaloracles/cora
+          ref: ${{ env.CORA_REF }}
+          path: cora
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Select the newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: The space's dependencies
+        run: cd cora && npm ci --no-audit --no-fund
+      - name: Updates keep the session and load the new panel
+        run: ios/e2e/updates.sh cora build/updates-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-updates
+          path: |
+            build/updates-evidence/*.png
+            build/updates-evidence/*.txt
+            build/updates-evidence/space/requests.log
+            build/updates-evidence/space.out
           if-no-files-found: warn
 
   device:

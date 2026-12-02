@@ -14,13 +14,44 @@ enum PanelSession {
         return UUID(uuid: id)
     }
 
-    static func dataStore(_ connection: Connection) -> WKWebsiteDataStore {
-        let id = identifier(connection)
+    static func dataStore(_ connection: Connection) -> WKWebsiteDataStore { dataStore(identifier(connection)) }
+
+    private static func dataStore(_ id: UUID) -> WKWebsiteDataStore {
         if let store = stores[id] { return store }
         let store = WKWebsiteDataStore(forIdentifier: id)
         stores[id] = store
         return store
     }
+
+    /// What an update of the app throws away in every space's panel: cached files and service workers, so the panel
+    /// loads as its server serves it now. Cookies (the panel session) and local storage (the panel's own settings) stay.
+    static let staleAfterUpdate: Set<String> = [
+        WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache,
+        WKWebsiteDataTypeOfflineWebApplicationCache, WKWebsiteDataTypeServiceWorkerRegistrations,
+    ]
+    private static let installedKey = "CoraInstalledBuild"
+    private static var preparing: Task<Void, Never>?
+
+    /// The version and build of the app that ran last, before this launch; nil on a first install.
+    private(set) static var previousBuild: String?
+
+    /// On the first launch of a new version or build, empties the panel caches of every space before any panel loads.
+    /// Panels wait for it with `ready()`. The previous build stays readable for future migrations of stored data.
+    static func prepareAfterUpdate(defaults: UserDefaults = .standard) {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let installed = "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
+        previousBuild = defaults.string(forKey: installedKey)
+        guard previousBuild != installed else { return }
+        preparing = Task { @MainActor in
+            let ids: [UUID] = await withCheckedContinuation { done in WKWebsiteDataStore.fetchAllDataStoreIdentifiers { done.resume(returning: $0) } }
+            for id in ids { await dataStore(id).removeData(ofTypes: staleAfterUpdate, modifiedSince: .distantPast) }
+            await WKWebsiteDataStore.default().removeData(ofTypes: staleAfterUpdate, modifiedSince: .distantPast)
+            defaults.set(installed, forKey: installedKey)
+            NSLog("Cora: panel caches emptied after the update from %@ to %@ (%d spaces)", previousBuild ?? "a new install", installed, ids.count)
+        }
+    }
+
+    static func ready() async { await preparing?.value }
 
     private struct SavedCookie: Codable {
         let value: String
@@ -94,6 +125,7 @@ struct SpacePanel: View {
         }
         .task(id: attempt) {
             ready = false
+            await PanelSession.ready()
             let hasCookie = await PanelSession.restore(connection)
             if !hasCookie {
                 do {

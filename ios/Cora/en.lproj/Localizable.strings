@@ -3,3 +3,11 @@
 "Close this plan?" = "Close this plan?";
 "Confirm closure" = "Confirm closure";
 "Cancel" = "Cancel";
+
+"Update the Cora app" = "Update the Cora app";
+"%@ needs version %@ or later. You have %@." = "%1$@ needs version %2$@ or later. You have %3$@.";
+"Open TestFlight" = "Open TestFlight";
+"Update the space" = "Update the space";
+"%@ runs %@; this app needs %@. Update it from Settings in the panel." = "%1$@ runs %2$@; this app needs %3$@. Update it from Settings in the panel.";
+"%@ runs %@; this app needs %@. Ask the owner of the space to update it." = "%1$@ runs %2$@; this app needs %3$@. Ask the owner of the space to update it.";
+"Open the panel" = "Open the panel";
