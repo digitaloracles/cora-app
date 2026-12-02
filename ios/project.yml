@@ -8,8 +8,15 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.1"
+    MARKETING_VERSION: "0.3.7"
     CURRENT_PROJECT_VERSION: "1"
+  configs:
+    # The APNs environment the build is signed for: development builds (debugging export, simulator) register
+    # with the sandbox, App Store and TestFlight builds with production. The app reads it back from Info.plist.
+    Debug:
+      APS_ENVIRONMENT: development
+    Release:
+      APS_ENVIRONMENT: production
 packages:
   CoraApp:
     path: ..
@@ -42,6 +49,7 @@ targets:
       properties:
         CFBundleDevelopmentRegion: en
         CFBundleLocalizations: [en, it]
+        CoraPushEnvironment: $(APS_ENVIRONMENT)
         CFBundleURLTypes:
           - CFBundleURLName: space.usecora.ios.connect
             CFBundleURLSchemes: [cora]
