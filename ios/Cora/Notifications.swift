@@ -11,8 +11,13 @@ final class Notices: NSObject, ObservableObject, UNUserNotificationCenterDelegat
 
     @Published private(set) var token: String?
     @Published var notice: Notice?
-    /// Development builds are signed for the APNs sandbox.
-    let environment = "sandbox"
+    /// The APNs environment this build is signed for (`aps-environment`), as the space must send to it:
+    /// TestFlight and App Store builds are production, development builds the sandbox.
+    let environment = Notices.pushEnvironment(Bundle.main.object(forInfoDictionaryKey: "CoraPushEnvironment") as? String)
+
+    nonisolated static func pushEnvironment(_ entitlement: String?) -> String {
+        entitlement == "production" ? "production" : "sandbox"
+    }
 
     func ask() {
         UNUserNotificationCenter.current().delegate = self
