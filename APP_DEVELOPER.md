@@ -16,7 +16,7 @@ Test it from the notarized DMG on a clean Mac, not from a development build on a
 
 The panel's floating chat button («Chat con Lia» in the Italian run) can cover controls that fall in the window's bottom right corner: the driver presses those as accessibility actions.
 
-For a release, check the downloaded zip: version and build in `Info.plist`, both native architectures of the server's native modules, and that the box hash of the bundled `box/` matches a published `cora-box-<hash>` release with both `cora-box-arm64.tar.gz` and `cora-box-x86_64.tar.gz`.
+Releases follow [`RELEASING.md`](RELEASING.md). For a release, check the downloaded zip: version and build in `Info.plist`, both native architectures of the server's native modules, and that the box hash of the bundled `box/` matches a published `cora-box-<hash>` release with both `cora-box-arm64.tar.gz` and `cora-box-x86_64.tar.gz`.
 
 Not yet covered by an automated run: a Mac restart, an interrupted install, removing the space.
 
