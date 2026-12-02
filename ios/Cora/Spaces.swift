@@ -47,6 +47,17 @@ final class Spaces: NSObject, ObservableObject, ASWebAuthenticationPresentationC
 
     func startAll() { stores.forEach { $0.start() } }
 
+    /// Debug builds only: `CORA_TEST_CONNECT` (a cora://connect link) and `CORA_TEST_PANEL_VERIFIER` pair the app with a test space
+    /// as an authorized panel would, so a simulator run has a real session with its panel; skipped once a space is connected.
+    func connectForTests() async {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        guard stores.isEmpty, let value = environment["CORA_TEST_CONNECT"], let url = URL(string: value),
+              let link = try? ConnectLink.parse(url) else { return }
+        await connect(link, verifier: environment["CORA_TEST_PANEL_VERIFIER"])
+        #endif
+    }
+
     /// Gives this phone's APNs token to every connected space; a space that does not know notifications yet just refuses.
     func registerPush(_ token: String, environment: String) {
         for store in stores { Task { await store.registerPush(token, environment: environment) } }
