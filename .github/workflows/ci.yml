@@ -8,16 +8,33 @@ on:
   workflow_dispatch:
     inputs:
       cora_ref:
-        description: digitaloracles/cora ref for the end-to-end check
-        default: main
+        description: digitaloracles/cora ref to bundle (default the CORA_REF variable, else main; a v* tag takes CORA_SERVER)
+        required: false
 
 jobs:
+  # The digitaloracles/cora ref the app bundles and cora-box is built from: a v* tag takes the server tag in CORA_SERVER.
+  server:
+    runs-on: ubuntu-24.04
+    outputs:
+      ref: ${{ steps.ref.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ref
+        env:
+          INPUT: ${{ github.event.inputs.cora_ref }}
+          VARIABLE: ${{ vars.CORA_REF }}
+        run: |
+          REF="$(scripts/server-ref.sh "$GITHUB_REF" "$INPUT" "$VARIABLE")"
+          echo "digitaloracles/cora $REF"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: server
     runs-on: macos-15
     permissions:
       contents: write
     env:
-      CORA_REF: ${{ github.event.inputs.cora_ref || vars.CORA_REF || 'main' }}
+      CORA_REF: ${{ needs.server.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -171,6 +188,7 @@ jobs:
   # The agents' computer, built once per version of cora's box/ for each kind of Mac's VM on a native Linux runner,
   # published as a release of this public repo: the app downloads it instead of building 2.5 GB on the person's Mac.
   box:
+    needs: server
     if: github.event_name != 'pull_request'
     strategy:
       matrix:
@@ -183,7 +201,7 @@ jobs:
     permissions:
       contents: write
     env:
-      CORA_REF: ${{ github.event.inputs.cora_ref || vars.CORA_REF || 'main' }}
+      CORA_REF: ${{ needs.server.outputs.ref }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
