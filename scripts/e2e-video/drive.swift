@@ -386,7 +386,11 @@ shot("new-agent")
 reveal(link("#/brain", "the panel's Brain link"), "Brain")
 _ = wait("the Brain page connected", timeout: 40) { () -> AXUIElement? in
     guard let web = webArea() else { return nil }
-    if find(web, limit: 20000, { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("non è collegato") }) != nil {
+    // The panel's own words for a space without its database; «Ollama Cloud non è collegato» elsewhere is not about the brain.
+    if find(web, limit: 20000, { element in
+        let said = string(element, kAXValueAttribute)
+        return string(element, kAXRoleAttribute) == "AXStaticText" && (said.contains("Il brain non è collegato") || said.contains("non ha ancora il suo database del brain"))
+    }) != nil {
         fail("the panel says the brain is not connected")
     }
     return find(web, limit: 20000) { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("messaggi cercabili") }
