@@ -409,16 +409,29 @@ type("Lia")
 pause(0.8)
 press(36)
 log("created the agent Lia from the panel's New agent page")
-/// An agent's tab is a link to #/agent/<id>/<tab>.
+/// An agent's tab is a link to #/agent/<id>/<tab>, with a place on the screen.
 func tab(_ key: String) -> AXUIElement {
     wait("the agent's \(key) tab", timeout: 30) { () -> AXUIElement? in
         guard let web = webArea() else { return nil }
         return find(web, limit: 20000) { element in
             guard string(element, kAXRoleAttribute) == "AXLink" else { return false }
             let url = (value(element, "AXURL") as? URL)?.absoluteString ?? (value(element, "AXURL") as? String) ?? ""
-            return url.contains("#/agent/") && url.hasSuffix("/\(key)")
+            return url.contains("#/agent/") && url.hasSuffix("/\(key)") && (frame(element)?.width ?? 0) > 0
         }
     }
+}
+
+/// The page redraws after Salva and a tab found a moment before can lose its frame: it is found again until it keeps one.
+func revealTab(_ key: String, _ name: String) {
+    for attempt in 1...4 {
+        let element = tab(key)
+        AXUIElementPerformAction(element, "AXScrollToVisible" as CFString)
+        pause(0.8)
+        if (frame(element)?.width ?? 0) > 0 { reveal(element, name); return }
+        log("\(name) lost its frame while the page redrew (attempt \(attempt))")
+        pause(1.5)
+    }
+    fail("\(name) has no frame")
 }
 pause(1.5)
 shot("agent-created")
@@ -435,7 +448,7 @@ func webButton(_ text: String) -> AXUIElement {
 let deepseekCard: (AXUIElement) -> Bool = {
     string($0, kAXRoleAttribute) == "AXRadioButton" && string($0, kAXSubroleAttribute) != "AXTabButton" && label($0, depth: 3).contains("DeepSeek Harness")
 }
-reveal(tab("cervello"), "Cervello")
+revealTab("cervello", "Cervello")
 pause(2.5)
 // A narrow window lists the Brain's sections first; a chain whose model is already chosen opens its first link on a click.
 if lookFor(deepseekCard) == nil, let section = lookFor({ string($0, kAXSubroleAttribute) == "AXTabButton" && label($0, depth: 3).contains("Modello e account") }) {
@@ -618,7 +631,7 @@ for attempt in 1...3 where !agentModel.contains("deepseek") {
 log("agents in the space's database: \(agentModel)")
 guard agentModel.contains("deepseek"), !agentModel.contains("\"credential\":null"), !agentModel.contains("\"credential\":\"\"") else { fail("the agent did not take DeepSeek and its key from its Brain tab") }
 
-reveal(tab("chat"), "Chat")
+revealTab("chat", "Chat")
 pause(2)
 var box: AXUIElement?
 let looking = Date().addingTimeInterval(30)
@@ -704,7 +717,7 @@ if let hostPort = published.split(separator: "\n").first?.split(separator: ":").
 } else {
     fail("the desktop's port is not published")
 }
-reveal(tab("desktop"), "Desktop")
+revealTab("desktop", "Desktop")
 pause(12)
 shot("desktop")
 
