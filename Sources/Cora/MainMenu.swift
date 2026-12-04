@@ -79,6 +79,11 @@ final class MainMenu: NSObject, NSMenuItemValidation {
         menu.addItem(item(String(localized: "Zoom In"), #selector(zoomIn), "+", target: self))
         menu.addItem(item(String(localized: "Zoom Out"), #selector(zoomOut), "-", target: self))
         menu.addItem(.separator())
+        menu.addItem(item(String(localized: "Open Links in Cora"), #selector(toggleLinksInApp), target: self))
+        menu.addItem(item(String(localized: "Browser Beside the Panel"), #selector(toggleSide), "b", [.command, .shift], target: self))
+        menu.addItem(item(String(localized: "New Tab"), #selector(newTab), "t", target: self))
+        menu.addItem(item(String(localized: "Close the Page Beside"), #selector(closeSide), "w", [.command, .shift], target: self))
+        menu.addItem(.separator())
         menu.addItem(item(String(localized: "Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
         return menu
     }
@@ -106,6 +111,10 @@ final class MainMenu: NSObject, NSMenuItemValidation {
     @objc private func zoomIn() { browser.web.pageZoom = min(3, browser.web.pageZoom + 0.1) }
     @objc private func zoomOut() { browser.web.pageZoom = max(0.5, browser.web.pageZoom - 0.1) }
     @objc private func openHelp() { NSWorkspace.shared.open(help) }
+    @objc private func toggleLinksInApp() { LinkOpening.inApp.toggle() }
+    @objc private func closeSide() { browser.closeCurrent() }
+    @objc private func newTab() { browser.newTab() }
+    @objc private func toggleSide() { browser.toggleSide() }
     @objc private func checkForUpdates() { Updater.shared.checkFromMenu() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -114,6 +123,13 @@ final class MainMenu: NSObject, NSMenuItemValidation {
             let updater = Updater.shared
             menuItem.title = updater.newVersion.map { String(format: String(localized: "Update to Cora %@…"), $0) } ?? String(localized: "Check for Updates…")
             return !updater.busy
+        case #selector(toggleLinksInApp):
+            menuItem.state = LinkOpening.inApp ? .on : .off
+            return true
+        case #selector(toggleSide):
+            menuItem.state = browser.sideVisible ? .on : .off
+            return true
+        case #selector(closeSide): return browser.current != nil
         case #selector(back): return browser.canGoBack
         case #selector(forward): return browser.canGoForward
         case #selector(reload), #selector(actualSize), #selector(zoomIn), #selector(zoomOut): return browser.web.url != nil

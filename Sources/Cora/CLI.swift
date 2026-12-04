@@ -192,6 +192,18 @@ enum CLI {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (traceId, list) in steps { for step in list { store.receive(ServerEvent.step(traceId: traceId, agentId: store.snapshot?.agents.first { $0.live.contains { $0.traceId == traceId } }?.id ?? "", step: step)) } }
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
+            let browser = PanelBrowser()
+            let barEnd = { HStack(spacing: 10) {
+                Text(verbatim: "notseb.usecora.space").font(.system(size: 11)).foregroundStyle(.secondary)
+                Image(systemName: "safari").font(.system(size: 12, weight: .medium)).frame(width: 26, height: 24)
+                BrowserToggle(browser: browser)
+            }.padding(.horizontal, 12).frame(height: 40).background(.bar) }
+            try snapshot(barEnd(), width: 340, height: 40, appearance: appearance, to: folder.appendingPathComponent("bar-browser-none-\(name).png"))
+            browser.newTab(); browser.newTab()
+            try snapshot(barEnd(), width: 340, height: 40, appearance: appearance, to: folder.appendingPathComponent("bar-browser-shown-\(name).png"))
+            browser.toggleSide()
+            try snapshot(barEnd(), width: 340, height: 40, appearance: appearance, to: folder.appendingPathComponent("bar-browser-hidden-\(name).png"))
+            browser.closeAll()
             for tab in PopoverTab.allCases {
                 let popover = PopoverView(store: store, tab: tab).environment(\.isStaticPreview, true)
                 try snapshot(popover, width: 360, height: nil, appearance: appearance, to: folder.appendingPathComponent("popover-\(tab.rawValue)-\(name).png"))
