@@ -148,6 +148,9 @@
 "Debian with desktop, browser and shell: one container per agent" = "Debian con desktop, browser e shell: un container per agente";
 "The Linux machine did not start: %@" = "La macchina Linux non si è avviata: %@";
 "The agents' computer was not built: %@" = "Il computer degli agenti non si è preparato: %@";
+"Prepare the brain's database" = "Preparo il database del brain";
+"Postgres with pgvector in the Linux machine, reachable only from this Mac" = "Postgres con pgvector nella macchina Linux, raggiungibile solo da questo Mac";
+"The brain's database did not start: %@" = "Il database del brain non è partito: %@";
 "Start Cora on this Mac" = "Avvio Cora su questo Mac";
 "Sign in to the panel" = "Entro nel pannello";
 "Connect the menu bar" = "Collego la barra dei menu";
@@ -195,6 +198,9 @@
 "Open Cora" = "Apri Cora";
 "Downloading the agents' computer: %@" = "Scarico il computer degli agenti: %@";
 "Loading the agents' computer into the VM…" = "Carico il computer degli agenti nella macchina virtuale…";
+"Downloading Postgres with pgvector…" = "Scarico Postgres con pgvector…";
+"Waiting for the brain's database…" = "Aspetto il database del brain…";
+"The space uses its own Postgres" = "Lo space usa il suo Postgres";
 "Agents' engines" = "Motori degli agenti";
 "Looking for the engines on this Mac…" = "Cerco i motori su questo Mac…";
 "Already on this Mac" = "Già su questo Mac";

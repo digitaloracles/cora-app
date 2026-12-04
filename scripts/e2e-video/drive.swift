@@ -509,6 +509,37 @@ reveal(tab("desktop"), "Desktop")
 pause(12)
 shot("desktop")
 
+// 4d. The company brain, complete as on a Linux server: Postgres with pgvector in its own container in the VM,
+// published on this Mac's loopback only, its URL in the space's settings (never printed), the panel's Brain page connected.
+let (brainCode, brainState) = run(docker, ["inspect", "--format", "{{.State.Running}} {{.Config.Image}}", "cora-brain-db"])
+log("brain's database (\(brainCode)): \(brainState.trimmingCharacters(in: .whitespacesAndNewlines))")
+guard brainCode == 0, brainState.hasPrefix("true pgvector/pgvector:") else { fail("the brain's database is not running in the VM") }
+let (_, brainPublished) = run(docker, ["port", "cora-brain-db", "5432"])
+log("brain's database published on \(brainPublished.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " | "))")
+guard brainPublished.split(separator: "\n").allSatisfy({ $0.hasPrefix("127.0.0.1:") }), !brainPublished.isEmpty else { fail("the brain's database is not on the loopback only") }
+guard env.split(separator: "\n").contains(where: { $0.hasPrefix("BRAIN_DATABASE_URL='postgres://cora:") }) else { fail("the space's settings have no BRAIN_DATABASE_URL") }
+guard env.split(separator: "\n").contains(where: { $0.hasPrefix("VAPID_KEY='") }) else { fail("the space's settings have no VAPID_KEY") }
+log("the space's settings carry BRAIN_DATABASE_URL and VAPID_KEY (values not shown)")
+let brainLink = wait("the panel's Brain link", timeout: 30) { () -> AXUIElement? in
+    guard let web = webArea() else { return nil }
+    return find(web, limit: 20000) { element in
+        guard string(element, kAXRoleAttribute) == "AXLink" else { return false }
+        let url = (value(element, "AXURL") as? URL)?.absoluteString ?? (value(element, "AXURL") as? String) ?? ""
+        return url.hasSuffix("#/brain")
+    }
+}
+reveal(brainLink, "Brain")
+_ = wait("the Brain page connected", timeout: 40) { () -> AXUIElement? in
+    guard let web = webArea() else { return nil }
+    if find(web, limit: 20000, { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("non è collegato") }) != nil {
+        fail("the panel says the brain is not connected")
+    }
+    return find(web, limit: 20000) { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("messaggi cercabili") }
+}
+log("the panel's Brain page is connected")
+pause(2)
+shot("company-brain")
+
 // 5. The menu bar, untouched: the same popover, now on the space of this Mac.
 if let bar = value(cora, "AXExtrasMenuBar"), let item = children(bar as! AXUIElement).first {
     click(item, "Cora in the menu bar")
