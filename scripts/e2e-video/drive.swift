@@ -674,12 +674,27 @@ guard steps.contains("open_url") || steps.contains("browser") else { fail("the a
 
 // 4c. Its desktop: Xvfb, the window manager, VNC and noVNC running in the container, Chromium on example.com,
 // and the panel's Desktop tab showing it through the port Lima forwards from the VM.
-let (svCode, services) = run(docker, ["exec", "cora-box-\(agentId)", "sh", "-c", "for p in '[X]vfb' '[x]fce4-session' '[x]11vnc' '[w]ebsockify' '[c]hrom'; do printf '%s ' \"$p\"; pgrep -c -f \"$p\" || true; done"])
+let (svCode, services) = run(docker, ["exec", "cora-box-\(agentId)", "sh", "-c", "for p in '[X]vfb' '[x]fce4-session' '[x]11vnc' '[w]ebsockify'; do printf '%s ' \"$p\"; pgrep -c -f \"$p\" || true; done"])
 log("desktop in cora-box-\(agentId) (\(svCode)): \(services.replacingOccurrences(of: "\n", with: " | "))")
 for line in services.split(separator: "\n") {
     let parts = line.split(separator: " ")
     guard parts.count == 2, (Int(parts[1]) ?? 0) > 0 else { fail("\(parts.first ?? "") is not running on the agent's desktop") }
 }
+// Cora closes the turn's temporary tabs when it ends, and Chromium can leave with its last window: the desktop's
+// Chromium opens example.com again through the helper the agent's open_url uses, and must read its title.
+let desktopHelper = appPath + "/Contents/Resources/cora-server/box/cdp.mjs"
+let viaHelper = "\"$0\" exec -i -u agent -w /home/agent -e HOME=/home/agent -e DISPLAY=:1 \"$1\" node --input-type=module - \"$2\" \"$3\" < \"$4\""
+let (tabCode, tabAnswer) = run("/bin/sh", ["-c", viaHelper, docker, "cora-box-\(agentId)", "open", "https://example.com", desktopHelper])
+log("the desktop's Chromium opens example.com (\(tabCode)): \(tabAnswer.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))")
+guard tabCode == 0 else { fail("the desktop's Chromium does not open a page") }
+let browserTitle = wait("example.com's title in the desktop's Chromium", timeout: 30, every: 2) { () -> String? in
+    let (_, answer) = run("/bin/sh", ["-c", viaHelper, docker, "cora-box-\(agentId)", "targets", "", desktopHelper])
+    return answer.contains("\"title\":\"Example Domain\"") ? answer : nil
+}
+log("the desktop's Chromium reads: \(browserTitle.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))")
+let (_, chromeCount) = run(docker, ["exec", "cora-box-\(agentId)", "sh", "-c", "pgrep -c -f '[c]hrom' || true"])
+log("Chromium processes on the agent's desktop: \(chromeCount.trimmingCharacters(in: .whitespacesAndNewlines))")
+guard (Int(chromeCount.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0 else { fail("Chromium is not running on the agent's desktop") }
 let (_, published) = run(docker, ["port", "cora-box-\(agentId)", "6080"])
 log("noVNC published on \(published.trimmingCharacters(in: .whitespacesAndNewlines))")
 if let hostPort = published.split(separator: "\n").first?.split(separator: ":").last {
