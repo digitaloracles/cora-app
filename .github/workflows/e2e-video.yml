@@ -1,9 +1,11 @@
 name: E2E video
 
 # The notarized DMG on a clean Mac, installed and used as a person would, recorded on screen with a real agent.
-# Called by CI after each build; a push to buzz/not120-video replays it on the DMG of the run in scripts/e2e-video/dmg-run.
+# Called by CI after each build; started by hand, or by a push to buzz/not120-video, it replays on the DMG of the run in
+# scripts/e2e-video/dmg-run.
 on:
   workflow_call:
+  workflow_dispatch:
   push:
     branches: ["buzz/not120-video"]
 
@@ -11,7 +13,7 @@ jobs:
   video:
     # Intel: GitHub's Apple silicon runners cannot start a VM inside, and the agents' computers live in one.
     runs-on: macos-15-intel
-    timeout-minutes: 95
+    timeout-minutes: 120
     permissions:
       actions: read
       contents: read
@@ -66,7 +68,9 @@ jobs:
           tail -n 80 "$HOME/.cora-local/lima/colima-cora/ha.stderr.log" > out/vm-tail.log 2>/dev/null || true
           ls -la out
           exit $CODE
+      # The two checks with the app quit run even when the journey stopped: an older space's brain is checked on its own.
       - name: App quit, space still running
+        if: ${{ !cancelled() }}
         run: |
           osascript -e 'quit app "Cora"' || true
           for _ in $(seq 1 20); do pgrep -x Cora >/dev/null || break; sleep 1; done
@@ -75,6 +79,7 @@ jobs:
           "/Applications/Cora.app/Contents/MacOS/cora-node" --no-warnings scripts/e2e-video/closed.mjs 2>&1 | tee out/closed.log
           exit ${PIPESTATUS[0]}
       - name: A space made by an older app gets its brain when the app starts
+        if: ${{ !cancelled() }}
         run: |
           "/Applications/Cora.app/Contents/MacOS/cora-node" --no-warnings scripts/e2e-video/older.mjs 2>&1 | tee out/older.log
           code=${PIPESTATUS[0]}
