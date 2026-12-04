@@ -11,12 +11,12 @@ private final class OutputBuffer: @unchecked Sendable {
 }
 
 /// Creates the space on this Mac and keeps it running. Each step is real work the window shows while it happens:
-/// the folder and its secrets, the agents' engines that are missing, the Linux VM and the agents' computer image, the LaunchAgent,
-/// the panel's session, the menu bar's link.
+/// the folder and its secrets, the agents' engines that are missing, the Linux VM and the agents' computer image,
+/// the brain's database, the LaunchAgent, the panel's session, the menu bar's link.
 @MainActor
 final class LocalSpaceController: ObservableObject {
     enum Step: Int, CaseIterable, Identifiable {
-        case folder, engine, machine, computer, server, signIn, menuBar
+        case folder, engine, machine, computer, brain, server, signIn, menuBar
         var id: Int { rawValue }
 
         var title: String {
@@ -25,6 +25,7 @@ final class LocalSpaceController: ObservableObject {
             case .engine: String(localized: "Install the agents' engines")
             case .machine: String(localized: "Start the agents' Linux machine")
             case .computer: String(localized: "Build the agents' computer")
+            case .brain: String(localized: "Prepare the brain's database")
             case .server: String(localized: "Start Cora on this Mac")
             case .signIn: String(localized: "Sign in to the panel")
             case .menuBar: String(localized: "Connect the menu bar")
@@ -37,6 +38,7 @@ final class LocalSpaceController: ObservableObject {
             case .engine: String(localized: "Claude Code, Codex, Grok Build, DeepSeek Harness and Hermes, the ones this Mac lacks")
             case .machine: String(localized: "One virtual machine with Docker, Apple Virtualization")
             case .computer: String(localized: "Debian with desktop, browser and shell: one container per agent")
+            case .brain: String(localized: "Postgres with pgvector in the Linux machine, reachable only from this Mac")
             case .server: String(localized: "On 127.0.0.1:4370, again at every login")
             case .signIn: String(localized: "This window opens the panel already signed in")
             case .menuBar: String(localized: "Agents, plans and threads at the top of the screen")
@@ -47,13 +49,14 @@ final class LocalSpaceController: ObservableObject {
     enum State: Equatable { case pending, running, done, failed(String) }
 
     enum Problem: LocalizedError {
-        case notBundled, engines([String]), machine(String), computer(String), launch(Int32), timeout, signIn(String), pairing(String)
+        case notBundled, engines([String]), machine(String), computer(String), brain(String), launch(Int32), timeout, signIn(String), pairing(String)
         var errorDescription: String? {
             switch self {
             case .notBundled: String(localized: "This build of Cora does not contain the server: download it again.")
             case .engines(let names): String(localized: "Not installed: \(names.joined(separator: ", ")). Check the connection and try again, or untick them above.")
             case .machine(let line): String(localized: "The Linux machine did not start: \(line)")
             case .computer(let line): String(localized: "The agents' computer was not built: \(line)")
+            case .brain(let line): String(localized: "The brain's database did not start: \(line)")
             case .launch(let code): String(localized: "macOS did not start the space (launchctl \(code)).")
             case .timeout: String(localized: "Cora did not answer on 127.0.0.1:4370 within two minutes.")
             case .signIn(let message): String(localized: "The panel refused the sign-in: \(message)")
@@ -104,6 +107,8 @@ final class LocalSpaceController: ObservableObject {
     static var colima: URL { tools.appendingPathComponent("colima") }
     static var docker: URL { tools.appendingPathComponent("docker") }
     static var box: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/cora-server/box") }
+    /// The server's own Postgres client, to check the brain's database the way the server reaches it.
+    static var pg: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/cora-server/node_modules/pg") }
     static var bundled: Bool {
         [node, colima, docker, tools.appendingPathComponent("limactl"), tools.appendingPathComponent("lima")].allSatisfy { FileManager.default.isExecutableFile(atPath: $0.path) } && FileManager.default.fileExists(atPath: main.path)
     }
@@ -225,8 +230,9 @@ final class LocalSpaceController: ObservableObject {
             try files.createDirectory(at: space.home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try files.createDirectory(at: space.bin, withIntermediateDirectories: true)
             linkNode()
-            var values = space.readEnv()
-            for (key, value) in LocalSpace.secrets() where values[key] == nil { values[key] = value }
+            let before = space.readEnv()
+            let values = LocalSpace.completed(before) ?? before
+            if values != before, !before.isEmpty { restartServer = true }
             try space.writeEnv(values)
             activity = space.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
         case .engine:
@@ -235,8 +241,11 @@ final class LocalSpaceController: ObservableObject {
             try await startMachine()
         case .computer:
             try await buildComputer()
+        case .brain:
+            if try await prepareBrain() { restartServer = true }
         case .server:
-            try await start()
+            try await start(restart: restartServer)
+            restartServer = false
         case .signIn:
             _ = try await signIn()
         case .menuBar:
@@ -318,6 +327,137 @@ final class LocalSpaceController: ObservableObject {
         return current?.code == 0 && current?.output.trimmingCharacters(in: .whitespacesAndNewlines) == label
     }
 
+    /// Set when the brain's URL joined the settings of a server that was already running: it reads them only when it starts.
+    private var restartServer = false
+
+    /// The company brain's database, the one deploy/linux.sh makes on Linux: Postgres with pgvector in its own container
+    /// in the VM, published only on this Mac's loopback (5442, or the next free port), with a password made here. It is ready
+    /// when the server's own Postgres client reaches it from this Mac and pgvector answers; only then its URL goes in the
+    /// space's settings. A URL to another Postgres is left as it is. True when the settings changed.
+    @discardableResult
+    func prepareBrain() async throws -> Bool {
+        let current = space.readEnv()[LocalSpace.brainSetting].flatMap { $0.isEmpty ? nil : $0 }
+        if let current, LocalSpace.brainAccess(current) == nil {
+            activity = String(localized: "The space uses its own Postgres")
+            return false
+        }
+        let password = current.flatMap(LocalSpace.brainAccess)?.password ?? LocalSpace.secret(bytes: 24)
+        let state = try await capture(Self.docker, ["inspect", "--format", "{{.State.Running}}", LocalSpace.brainContainer], environment: dockerEnvironment)
+        if state.code != 0 {
+            guard let free = LocalSpace.firstFreePort() else { throw Problem.brain("127.0.0.1:\(LocalSpace.brainPort)") }
+            activity = String(localized: "Downloading Postgres with pgvector…")
+            let pulled = try await run(Self.docker, ["pull", LocalSpace.brainImage], label: "Postgres", environment: dockerEnvironment)
+            guard pulled == 0 else { throw Problem.brain(activity) }
+            var environment = dockerEnvironment
+            environment["POSTGRES_PASSWORD"] = password
+            let created = try await capture(Self.docker, LocalSpace.brainRunArguments(port: free), environment: environment)
+            guard created.code == 0 else { throw Problem.brain(Self.lastLine(created.output) ?? "docker run \(created.code)") }
+            note("brain container created from \(LocalSpace.brainImage) on 127.0.0.1:\(free)")
+        } else if state.output.trimmingCharacters(in: .whitespacesAndNewlines) != "true" {
+            _ = try await capture(Self.docker, ["start", LocalSpace.brainContainer], environment: dockerEnvironment)
+        }
+        let published = try await capture(Self.docker, ["port", LocalSpace.brainContainer, "5432"], environment: dockerEnvironment)
+        guard let port = LocalSpace.publishedPort(published.output) else { throw Problem.brain(Self.lastLine(published.output) ?? "docker port \(published.code)") }
+        let url = LocalSpace.brainURL(password: password, port: port)
+        activity = String(localized: "Waiting for the brain's database…")
+        var last = ""
+        var reset = false
+        let deadline = Date().addingTimeInterval(180)
+        while Date() < deadline {
+            let check = await brainAnswers(url)
+            if check.ok {
+                activity = "Postgres · pgvector \(check.text)"
+                note("brain answers on 127.0.0.1:\(port), pgvector \(check.text)")
+                pullEmbeddingModel()
+                guard current != url else { return false }
+                var values = space.readEnv()
+                values[LocalSpace.brainSetting] = url
+                try space.writeEnv(values)
+                return true
+            }
+            last = check.text
+            // A container kept from an earlier space keeps that space's password: it takes this one from inside.
+            if !reset, last.contains("password authentication failed") {
+                reset = true
+                try await resetBrainPassword(password)
+                continue
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        throw Problem.brain(last.isEmpty ? "127.0.0.1:\(port)" : last)
+    }
+
+    /// When Ollama runs on this Mac without the brain's embedding model, it pulls it in the background, so the brain
+    /// searches by meaning as well as by words. Without Ollama the brain searches by words, as on a server without it.
+    /// `quiet` at launch: only a pull is written in wizard.log.
+    private func pullEmbeddingModel(quiet: Bool = false) {
+        Task.detached { [weak self] in
+            var tags = URLRequest(url: LocalSpace.ollama.appendingPathComponent("api/tags"))
+            tags.timeoutInterval = 3
+            guard let (data, response) = try? await URLSession.shared.data(for: tags), (response as? HTTPURLResponse)?.statusCode == 200 else {
+                if !quiet { await self?.note("no Ollama on 127.0.0.1:11434: the brain searches by words") }
+                return
+            }
+            if LocalSpace.ollamaHas(LocalSpace.embedModel, tags: data) {
+                if !quiet { await self?.note("embedding model \(LocalSpace.embedModel) already in Ollama") }
+                return
+            }
+            var pull = URLRequest(url: LocalSpace.ollama.appendingPathComponent("api/pull"))
+            pull.httpMethod = "POST"
+            pull.timeoutInterval = 300
+            pull.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            pull.httpBody = try? JSONSerialization.data(withJSONObject: ["model": LocalSpace.embedModel, "stream": true])
+            await self?.note("pulling \(LocalSpace.embedModel) into Ollama")
+            var last = ""
+            do {
+                let (bytes, _) = try await URLSession.shared.bytes(for: pull)
+                for try await line in bytes.lines {
+                    let status = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]).flatMap { ($0["status"] ?? $0["error"]) as? String }
+                    if let status { last = status }
+                }
+            } catch { last = error.localizedDescription }
+            await self?.note("embedding model \(LocalSpace.embedModel): \(last.prefix(120))")
+        }
+    }
+
+    /// The server's Postgres client, from this Mac through the port Lima forwards: pgvector's version, or the error.
+    private func brainAnswers(_ url: String) async -> (ok: Bool, text: String) {
+        let script = """
+        const pg = require(process.argv[1]);
+        const client = new pg.Client({ connectionString: process.env.BRAIN_DATABASE_URL, connectionTimeoutMillis: 4000 });
+        client.connect()
+          .then(() => client.query("CREATE EXTENSION IF NOT EXISTS vector"))
+          .then(() => client.query("SELECT extversion FROM pg_extension WHERE extname = 'vector'"))
+          .then((result) => { process.stdout.write(String(result.rows[0].extversion)); return client.end(); })
+          .catch((error) => { process.stdout.write(String(error.message)); process.exitCode = 1; client.end().catch(() => {}); });
+        """
+        guard let result = try? await capture(Self.node, ["--no-warnings", "-e", script, Self.pg.path], environment: ["BRAIN_DATABASE_URL": url, "PATH": "/usr/bin:/bin"]) else {
+            return (false, "node")
+        }
+        return (result.code == 0, result.output.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Inside its container Postgres trusts its own socket: the role takes the password there, which travels on standard input.
+    private func resetBrainPassword(_ password: String) async throws {
+        let sql = "ALTER ROLE \(LocalSpace.brainUser) PASSWORD '\(password.replacingOccurrences(of: "'", with: "''"))';\n"
+        let result = try await capture(Self.docker, ["exec", "-i", LocalSpace.brainContainer, "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", LocalSpace.brainUser, "-d", LocalSpace.brainDatabase],
+                                       environment: dockerEnvironment, input: sql)
+        guard result.code == 0 else { throw Problem.brain(Self.lastLine(result.output) ?? "psql \(result.code)") }
+        note("brain password set from the space's settings")
+    }
+
+    /// A space without the brain's URL, or whose own container is not running.
+    private func needsBrain() async -> Bool {
+        guard let url = space.readEnv()[LocalSpace.brainSetting], !url.isEmpty else { return true }
+        guard LocalSpace.brainAccess(url) != nil else { return false }
+        guard let state = try? await capture(Self.docker, ["inspect", "--format", "{{.State.Running}}", LocalSpace.brainContainer], environment: dockerEnvironment) else { return true }
+        return state.code != 0 || state.output.trimmingCharacters(in: .whitespacesAndNewlines) != "true"
+    }
+
+    private static func lastLine(_ text: String) -> String? {
+        text.split(separator: "\n").last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }).map { String($0.prefix(160)) }
+    }
+
     /// The same label deploy/macos.sh gives the image: the first 16 hex digits of the SHA-256 of box/*, in name order.
     static func boxHash() -> String {
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: box.path)) ?? []).sorted()
@@ -351,15 +491,21 @@ final class LocalSpaceController: ObservableObject {
         return (found + usual).filter { FileManager.default.fileExists(atPath: $0) }
     }
 
-    /// Starts the LaunchAgent when it is not loaded or points to another copy of the app, then waits for the panel.
-    func start() async throws {
+    /// Starts the LaunchAgent when it is not loaded, points to another copy of the app or `restart` asks for it
+    /// (new settings, which the server reads when it starts), then waits for the panel.
+    func start(restart: Bool = false) async throws {
         linkNode()
         let data = try await launchAgent()
         let file = LocalSpace.launchAgentFile
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let domain = "gui/\(getuid())"
-        if (try? Data(contentsOf: file)) != data || !loaded() {
+        if restart || (try? Data(contentsOf: file)) != data || !loaded() {
             _ = launchctl(["bootout", "\(domain)/\(LocalSpace.label)"])
+            // bootout returns before the old server is gone: one started now would find its port taken.
+            for _ in 0..<40 {
+                if !loaded(), !(await answers()) { break }
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
             try data.write(to: file, options: .atomic)
             var code: Int32 = 0
             for _ in 0..<10 {
@@ -379,15 +525,41 @@ final class LocalSpaceController: ObservableObject {
         throw Problem.timeout
     }
 
-    /// Brings the space back after a restart of the app: the VM first, then the server when it does not answer
-    /// or runs with another LaunchAgent: an older app, or a space made before the login PATH reached the server.
+    private var bringing: Task<Void, Never>?
+
+    /// Brings the space back after a restart of the app: the VM first, then what a space made by an older app lacks (the key
+    /// of the web notifications, the brain's database) or a brain container that is down, then the server when it does not
+    /// answer, runs with another LaunchAgent (an older app, or a space made before the login PATH reached the server) or
+    /// has new settings to read. The launch and the panel's window both ask for it: they share one run.
     func ensureRunning() async {
+        if let bringing { return await bringing.value }
+        let task = Task { await bringBack() }
+        bringing = task
+        await task.value
+        bringing = nil
+    }
+
+    private func bringBack() async {
         guard exists, Self.bundled else { return }
         if (try? await capture(Self.colima, ["status", LocalSpace.vmProfile], environment: vmEnvironment).code) != 0 {
             _ = try? await run(Self.colima, ["start", LocalSpace.vmProfile, "--activate=false"], environment: vmEnvironment)
         }
-        if await answers(), let data = try? await launchAgent(), (try? Data(contentsOf: LocalSpace.launchAgentFile)) == data { return }
-        try? await start()
+        var changed = false
+        let before = space.readEnv()
+        if let values = LocalSpace.completed(before) {
+            do {
+                try space.writeEnv(values)
+                changed = true
+                note("settings added at launch: \(values.keys.filter { (before[$0] ?? "").isEmpty }.sorted().joined(separator: ", "))")
+            } catch { note("settings at launch not written: \(error.localizedDescription)") }
+        }
+        if await needsBrain() {
+            do { if try await prepareBrain() { changed = true } } catch { note("brain at launch failed: \(error.localizedDescription)") }
+        } else if let url = space.readEnv()[LocalSpace.brainSetting], LocalSpace.brainAccess(url) != nil {
+            pullEmbeddingModel(quiet: true)
+        }
+        if !changed, await answers(), let data = try? await launchAgent(), (try? Data(contentsOf: LocalSpace.launchAgentFile)) == data { return }
+        try? await start(restart: changed)
     }
 
     /// The LaunchAgent this copy of the app wants: its build, and the login shell PATH where the person's CLIs are.
@@ -485,8 +657,8 @@ final class LocalSpaceController: ObservableObject {
         return text.split(separator: "\n").last.map { String($0.prefix(160)) }
     }
 
-    /// Runs a helper to the end and returns its output, without showing it.
-    private func capture(_ executable: URL, _ arguments: [String], environment: [String: String]) async throws -> (code: Int32, output: String) {
+    /// Runs a helper to the end and returns its output, without showing it; `input` is written to its standard input.
+    private func capture(_ executable: URL, _ arguments: [String], environment: [String: String], input: String? = nil) async throws -> (code: Int32, output: String) {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = executable
@@ -495,6 +667,8 @@ final class LocalSpaceController: ObservableObject {
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
+            let stdin = input.map { _ in Pipe() }
+            if let stdin { process.standardInput = stdin } else { process.standardInput = FileHandle.nullDevice }
             let buffer = OutputBuffer()
             pipe.fileHandleForReading.readabilityHandler = { buffer.append($0.availableData) }
             process.terminationHandler = { finished in
@@ -502,7 +676,13 @@ final class LocalSpaceController: ObservableObject {
                 buffer.append(pipe.fileHandleForReading.readDataToEndOfFile())
                 continuation.resume(returning: (finished.terminationStatus, buffer.text))
             }
-            do { try process.run() } catch {
+            do {
+                try process.run()
+                if let stdin, let input {
+                    stdin.fileHandleForWriting.write(Data(input.utf8))
+                    try? stdin.fileHandleForWriting.close()
+                }
+            } catch {
                 process.terminationHandler = nil
                 continuation.resume(throwing: error)
             }

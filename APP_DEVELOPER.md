@@ -12,11 +12,13 @@ Test it from the notarized DMG on a clean Mac, not from a development build on a
 - `claude`, `codex`, `grok`, `dsh` and `hermes` are each found in the space's `harness/bin`, `~/.local/bin` or the login `PATH` and answer `--version` (the driver logs the engines the wizard ticked and where each one ended up);
 - an agent created in the panel saves its model and key in the Brain tab (checked in the database);
 - the agent writes a file with its shell inside its `cora-box` container, opens a page with its browser (`open_url` in its turn), and the panel's Desktop tab shows its desktop;
-- with the app quit the space still answers, and the LaunchAgent restarts a killed server.
+- the company brain's `cora-brain-db` container runs in the VM, published on `127.0.0.1` only, the space's settings carry `BRAIN_DATABASE_URL` and `VAPID_KEY`, and the panel's Brain page is connected;
+- with the app quit the space still answers, the brain keeps a page it was given and finds it by search (also after the LaunchAgent restarts a killed server), and the panel's web notifications have their key;
+- a space turned back into one made by 0.3.7 (no `BRAIN_DATABASE_URL`, no `VAPID_KEY`, no brain container or volume) gets both back when the app opens, with every earlier setting unchanged (`older.mjs`).
 
 The panel's floating chat button («Chat con Lia» in the Italian run) can cover controls that fall in the window's bottom right corner: the driver presses those as accessibility actions.
 
-For a release, check the downloaded zip: version and build in `Info.plist`, both native architectures of the server's native modules, and that the box hash of the bundled `box/` matches a published `cora-box-<hash>` release with both `cora-box-arm64.tar.gz` and `cora-box-x86_64.tar.gz`.
+Releases follow [`RELEASING.md`](RELEASING.md). For a release, check the downloaded zip: version and build in `Info.plist`, both native architectures of the server's native modules, and that the box hash of the bundled `box/` matches a published `cora-box-<hash>` release with both `cora-box-arm64.tar.gz` and `cora-box-x86_64.tar.gz`.
 
 Not yet covered by an automated run: a Mac restart, an interrupted install, removing the space.
 

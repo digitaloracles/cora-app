@@ -74,6 +74,12 @@ jobs:
           sleep 2
           "/Applications/Cora.app/Contents/MacOS/cora-node" --no-warnings scripts/e2e-video/closed.mjs 2>&1 | tee out/closed.log
           exit ${PIPESTATUS[0]}
+      - name: A space made by an older app gets its brain when the app starts
+        run: |
+          "/Applications/Cora.app/Contents/MacOS/cora-node" --no-warnings scripts/e2e-video/older.mjs 2>&1 | tee out/older.log
+          code=${PIPESTATUS[0]}
+          tail -n 40 "$HOME/Library/Application Support/Cora/Local/cora.log" | grep -viE 'token|password|secret|postgres://' > out/server-tail-older.log 2>/dev/null || true
+          exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:
