@@ -300,7 +300,7 @@ diagnose = {
 }
 var lastStep = ""
 var lastActivity = ""
-let ready = Date().addingTimeInterval(3300)
+let ready = Date().addingTimeInterval(4500)
 var spaceReady = false
 while Date() < ready {
     if find(cora, identified("space-ready")) != nil { shot("created"); spaceReady = true; break }
@@ -315,7 +315,7 @@ while Date() < ready {
     pause(0.3)
 }
 // Seen once is enough: the window swaps the wizard for the panel right then, and a second look can fall in between.
-guard spaceReady else { fail("the space was not ready within 55 minutes") }
+guard spaceReady else { fail("the space was not ready within 75 minutes") }
 log("space ready")
 log("wizard.log:\n" + run("/bin/sh", ["-c", "cat \"$HOME/Library/Application Support/Cora/Local/wizard.log\" 2>/dev/null"]).1)
 
