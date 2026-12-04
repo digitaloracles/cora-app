@@ -47,6 +47,29 @@ for (let i = 0; i < 90 && !reply; i++) {
 if (!reply) fail("no reply from the agent within 180 s");
 log(`reply with the app quit: ${JSON.stringify(reply)}`);
 
+// The company brain with the app quit: connected, a page written and found again, its database on the loopback only.
+const headers = { "Content-Type": "application/json", "X-Cora": "1", Cookie: cookie };
+const brain = await (await fetch(`${base}/api/brain`, { headers })).json();
+log(`brain: enabled ${brain.enabled}, stats ${JSON.stringify(brain.stats || {})}`);
+if (!brain.enabled) fail("the brain is not connected");
+const word = `macbrain${Date.now().toString(36)}`;
+const written = await fetch(`${base}/api/brain/pages`, { method: "POST", headers, body: JSON.stringify({
+  kind: "topic", title: `Brain dello space sul Mac ${word}`, summary: "Pagina scritta dalla prova end-to-end con l'app chiusa.",
+  body: `Il database del brain (Postgres con pgvector) gira nella macchina Linux dello space: ${word}.` }) });
+if (written.status !== 201) fail(`brain page ${written.status}: ${await written.text()}`);
+const page = await written.json();
+log(`brain page written: ${page.slug}`);
+const found = await (await fetch(`${base}/api/brain/pages?q=${word}`, { headers })).json();
+if (!found.pages?.some((p) => p.slug === page.slug)) fail(`the brain does not find its page by ${word}`);
+log(`brain search for ${word}: ${found.pages.map((p) => p.slug).join(", ")}`);
+const notifications = await (await fetch(`${base}/api/push`, { headers })).json();
+log(`panel's web notifications: enabled ${notifications.enabled}`);
+if (!notifications.enabled) fail("the panel's web notifications have no key");
+const brainPort = new URL(env.BRAIN_DATABASE_URL).port;
+const brainListen = sh("/usr/sbin/lsof", ["-nP", `-iTCP:${brainPort}`, "-sTCP:LISTEN"]);
+log(`brain's database on this Mac:\n${brainListen}`);
+if (!brainListen.includes(`127.0.0.1:${brainPort}`) || new RegExp(`\\*:${brainPort}|0\\.0\\.0\\.0:${brainPort}`).test(brainListen)) fail("the brain's database is not on the loopback only");
+
 const pidOf = () => sh("/usr/sbin/lsof", ["-t", "-nP", "-iTCP:4370", "-sTCP:LISTEN"]).split("\n")[0];
 const first = pidOf();
 process.kill(Number(first), "SIGKILL");
@@ -60,4 +83,8 @@ for (let i = 0; i < 40; i++) {
 if (!second || second === first) fail("launchd did not restart the server");
 log(`launchd restarted the server: pid ${second}, GET / -> 200`);
 log(sh("/bin/launchctl", ["print", `gui/${process.getuid()}/space.usecora.local`]).split("\n").filter((l) => /state =|runs =|last exit/.test(l)).join(" | "));
+const relogin = await fetch(`${base}/api/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Cora": "1" }, body: JSON.stringify({ password: env.CORA_ADMIN_PASSWORD }) });
+const kept = await (await fetch(`${base}/api/brain/pages?q=${word}`, { headers: { "X-Cora": "1", Cookie: (relogin.headers.get("set-cookie") || "").split(";")[0] } })).json();
+if (!kept.pages?.some((p) => p.slug === page.slug)) fail("the brain lost its page when the server restarted");
+log("after the restart the brain still has its page");
 log("done");

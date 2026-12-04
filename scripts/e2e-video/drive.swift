@@ -370,46 +370,82 @@ func tab(_ key: String) -> AXUIElement {
 pause(1.5)
 shot("agent-created")
 
-// The model and its key go where a person puts them: the agent's Brain tab.
-reveal(tab("cervello"), "Cervello")
-pause(2)
-let harness = wait("the Harness menu", timeout: 30) { () -> AXUIElement? in
+// The model and its key go where a person puts them: the agent's Brain tab, the first link of its chain of models.
+// There a person picks the DeepSeek Harness card, then «Aggiungi la tua chiave» at the end of the Account list.
+func lookFor(_ match: (AXUIElement) -> Bool) -> AXUIElement? {
     guard let web = webArea() else { return nil }
-    return find(web, limit: 20000) { string($0, kAXRoleAttribute) == "AXPopUpButton" && label($0).contains("Harness di Cora") }
+    return find(web, limit: 20000, match)
 }
+func webButton(_ text: String) -> AXUIElement {
+    wait("the button \(text)", timeout: 20) { lookFor { string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 4).contains(text) } }
+}
+let deepseekCard: (AXUIElement) -> Bool = {
+    string($0, kAXRoleAttribute) == "AXRadioButton" && string($0, kAXSubroleAttribute) != "AXTabButton" && label($0, depth: 3).contains("DeepSeek Harness")
+}
+reveal(tab("cervello"), "Cervello")
+pause(2.5)
+// A narrow window lists the Brain's sections first; a chain whose model is already chosen opens its first link on a click.
+if lookFor(deepseekCard) == nil, let section = lookFor({ string($0, kAXSubroleAttribute) == "AXTabButton" && label($0, depth: 3).contains("Modello e account") }) {
+    reveal(section, "Modello e account")
+    pause(1.5)
+}
+if lookFor(deepseekCard) == nil, let head = lookFor({ string($0, kAXRoleAttribute) == "AXButton" && (value($0, "AXExpanded") as? Bool) == false && label($0, depth: 4).contains("Principale") }) {
+    reveal(head, "the main model")
+    pause(1.5)
+}
+let deepseek = wait("the DeepSeek Harness card", timeout: 30) { lookFor(deepseekCard) }
 shot("brain")
-reveal(harness, "Harness")
-pause(1)
-if let item = find(cora, limit: 20000, { string($0, kAXRoleAttribute) == "AXMenuItem" && string($0, kAXTitleAttribute) == "DeepSeek Harness" }) {
-    click(item, "DeepSeek Harness")
+reveal(deepseek, "DeepSeek Harness")
+pause(2)
+let account = wait("the main model's Account list", timeout: 20) {
+    lookFor { ["AXPopUpButton", "AXButton", "AXMenuButton", "AXComboBox"].contains(string($0, kAXRoleAttribute)) && label($0, depth: 1).contains("Account del modello principale") }
+}
+reveal(account, "Account")
+pause(1.2)
+shot("brain-account")
+var addKey: AXUIElement?
+let rowsBy = Date().addingTimeInterval(8)
+while Date() < rowsBy, addKey == nil {
+    if let list = lookFor({ string($0, kAXRoleAttribute) == "AXList" && label($0, depth: 3).contains("Chiave dello space") }) {
+        addKey = find(list, limit: 400) { string($0, kAXRoleAttribute) != "AXList" && (frame($0)?.height ?? 0) > 0 && label($0, depth: 2).contains("Aggiungi la tua chiave") }
+    }
+    if addKey == nil { pause(0.5) }
+}
+if let addKey {
+    reveal(addKey, "Aggiungi la tua chiave")
 } else {
-    log("menu item not found by accessibility: choosing it with the keyboard")
-    type("DeepSeek H")
+    // The search field has the focus: one step up from the first account is the last row, «Aggiungi la tua chiave».
+    log("the Account list's rows not found by accessibility: choosing Aggiungi la tua chiave with the keyboard")
+    press(126)
     press(36)
 }
 pause(1.5)
-let keyField = wait("the API key field", timeout: 20) { () -> AXUIElement? in
-    guard let web = webArea() else { return nil }
-    return find(web, limit: 20000) { ["AXTextField", "AXSecureTextField"].contains(string($0, kAXRoleAttribute)) && string($0, "AXPlaceholderValue").contains("chiave API") }
+let keyField = wait("the API key field", timeout: 20) {
+    lookFor { ["AXTextField", "AXSecureTextField"].contains(string($0, kAXRoleAttribute)) && string($0, "AXPlaceholderValue").contains("chiave API") }
 }
 reveal(keyField, "DeepSeek Platform key")
 type(key, every: 12_000)
 pause(0.6)
 shot("brain-key")
-func webButton(_ text: String) -> AXUIElement {
-    wait("the button \(text)", timeout: 20) { () -> AXUIElement? in
-        guard let web = webArea() else { return nil }
-        return find(web, limit: 20000) { string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 4).contains(text) }
-    }
-}
 reveal(webButton("Aggiungi la tua chiave"), "Aggiungi la tua chiave")
-pause(2.5)
-// DeepSeek V4.1 Flash comes already chosen with the key; a click keeps it.
-if let web = webArea(), let flash = find(web, limit: 20000, { string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 5).contains("V4.1 Flash") }) {
-    reveal(flash, "DeepSeek V4.1 Flash")
+// The server tries the key with DeepSeek: a key it takes closes the field and becomes the main model's account.
+_ = wait("DeepSeek to take the key", timeout: 90, every: 1) { () -> Bool? in
+    guard webArea() != nil else { return nil }
+    if lookFor({ string($0, "AXPlaceholderValue").contains("Incolla la chiave API") }) == nil { return true }
+    if let alert = lookFor({ element in
+        guard string(element, kAXSubroleAttribute) == "AXApplicationAlert" else { return false }
+        let said = label(element, depth: 3)
+        return said.contains("chiave") || said.contains("DeepSeek")
+    }) {
+        fail("the key was not taken: \(label(alert, depth: 3))")
+    }
+    return nil
+}
+log("DeepSeek took the key: it is the main model's account")
+pause(1)
+if let done = lookFor({ string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 2).contains("Fatto") }) {
+    reveal(done, "Fatto")
     pause(1)
-} else {
-    log("DeepSeek V4.1 Flash is already the chosen model")
 }
 // The panel's floating "Chat con Lia" button can sit over the save bar: Save is pressed as an accessibility action.
 let save = webButton("Salva")
@@ -427,7 +463,7 @@ for _ in 0..<10 {
     pause(1)
 }
 log("agents in the space's database: \(agentModel)")
-guard agentModel.contains("deepseek") else { fail("the agent did not take DeepSeek from its Brain tab") }
+guard agentModel.contains("deepseek"), !agentModel.contains("\"credential\":null"), !agentModel.contains("\"credential\":\"\"") else { fail("the agent did not take DeepSeek and its key from its Brain tab") }
 
 reveal(tab("chat"), "Chat")
 pause(2)
@@ -508,6 +544,37 @@ if let hostPort = published.split(separator: "\n").first?.split(separator: ":").
 reveal(tab("desktop"), "Desktop")
 pause(12)
 shot("desktop")
+
+// 4d. The company brain, complete as on a Linux server: Postgres with pgvector in its own container in the VM,
+// published on this Mac's loopback only, its URL in the space's settings (never printed), the panel's Brain page connected.
+let (brainCode, brainState) = run(docker, ["inspect", "--format", "{{.State.Running}} {{.Config.Image}}", "cora-brain-db"])
+log("brain's database (\(brainCode)): \(brainState.trimmingCharacters(in: .whitespacesAndNewlines))")
+guard brainCode == 0, brainState.hasPrefix("true pgvector/pgvector:") else { fail("the brain's database is not running in the VM") }
+let (_, brainPublished) = run(docker, ["port", "cora-brain-db", "5432"])
+log("brain's database published on \(brainPublished.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " | "))")
+guard brainPublished.split(separator: "\n").allSatisfy({ $0.hasPrefix("127.0.0.1:") }), !brainPublished.isEmpty else { fail("the brain's database is not on the loopback only") }
+guard env.split(separator: "\n").contains(where: { $0.hasPrefix("BRAIN_DATABASE_URL='postgres://cora:") }) else { fail("the space's settings have no BRAIN_DATABASE_URL") }
+guard env.split(separator: "\n").contains(where: { $0.hasPrefix("VAPID_KEY='") }) else { fail("the space's settings have no VAPID_KEY") }
+log("the space's settings carry BRAIN_DATABASE_URL and VAPID_KEY (values not shown)")
+let brainLink = wait("the panel's Brain link", timeout: 30) { () -> AXUIElement? in
+    guard let web = webArea() else { return nil }
+    return find(web, limit: 20000) { element in
+        guard string(element, kAXRoleAttribute) == "AXLink" else { return false }
+        let url = (value(element, "AXURL") as? URL)?.absoluteString ?? (value(element, "AXURL") as? String) ?? ""
+        return url.hasSuffix("#/brain")
+    }
+}
+reveal(brainLink, "Brain")
+_ = wait("the Brain page connected", timeout: 40) { () -> AXUIElement? in
+    guard let web = webArea() else { return nil }
+    if find(web, limit: 20000, { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("non è collegato") }) != nil {
+        fail("the panel says the brain is not connected")
+    }
+    return find(web, limit: 20000) { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("messaggi cercabili") }
+}
+log("the panel's Brain page is connected")
+pause(2)
+shot("company-brain")
 
 // 5. The menu bar, untouched: the same popover, now on the space of this Mac.
 if let bar = value(cora, "AXExtrasMenuBar"), let item = children(bar as! AXUIElement).first {

@@ -494,9 +494,69 @@ import Testing
     @Test func secretsAreFreshAndHoldNoModelKey() {
         let first = LocalSpace.secrets()
         let second = LocalSpace.secrets()
-        #expect(Set(first.keys) == ["CORA_ADMIN_PASSWORD", "CORA_SESSION_KEY"])
+        #expect(Set(first.keys) == ["CORA_ADMIN_PASSWORD", "CORA_SESSION_KEY", "VAPID_KEY"])
         #expect(first["CORA_ADMIN_PASSWORD"] != second["CORA_ADMIN_PASSWORD"])
         #expect(first["CORA_SESSION_KEY"]?.count == 64)
+        #expect(first["VAPID_KEY"]?.count == 64, "the panel's web notifications, as deploy/linux.sh makes them")
+    }
+
+    @Test func aSpaceFromAnOlderAppGetsWhatItLacksAndKeepsWhatItHas() throws {
+        let old = ["CORA_ADMIN_PASSWORD": "pw", "CORA_SESSION_KEY": "sk", "DOCKER_HOST": "unix:///tmp/docker.sock"]
+        let done = try #require(LocalSpace.completed(old))
+        #expect(done["CORA_ADMIN_PASSWORD"] == "pw" && done["CORA_SESSION_KEY"] == "sk", "nobody is signed out")
+        #expect(done["DOCKER_HOST"] == "unix:///tmp/docker.sock")
+        #expect(done["VAPID_KEY"]?.count == 64)
+        #expect(LocalSpace.completed(done) == nil, "a complete space is left as it is")
+        #expect(LocalSpace.completed(["VAPID_KEY": ""], with: ["VAPID_KEY": "k"])?["VAPID_KEY"] == "k", "an empty setting counts as missing")
+    }
+
+    @Test func theBrainsDatabaseIsTheSpacesOwnAndItsPasswordStaysOutOfArguments() throws {
+        let url = LocalSpace.brainURL(password: "abc123", port: 5443)
+        #expect(url == "postgres://cora:abc123@127.0.0.1:5443/cora_brain")
+        let access = try #require(LocalSpace.brainAccess(url))
+        #expect(access.password == "abc123" && access.port == 5443)
+        #expect(LocalSpace.brainURL(password: "x").hasSuffix("@127.0.0.1:5442/cora_brain"), "the port deploy/linux.sh uses")
+        #expect(LocalSpace.brainAccess("postgres://cora:pw@db.example.com:5432/cora_brain") == nil, "another Postgres is left alone")
+        #expect(LocalSpace.brainAccess("postgres://cora@127.0.0.1:5442/cora_brain") == nil, "without a password it is not one this app made")
+        #expect(LocalSpace.brainAccess("postgres://admin:pw@127.0.0.1:5442/cora_brain") == nil)
+        #expect(LocalSpace.brainSetting == "BRAIN_DATABASE_URL", "the variable the server reads")
+        let arguments = LocalSpace.brainRunArguments(port: 5443)
+        #expect(arguments.contains("127.0.0.1:5443:5432"), "published on this Mac's loopback only")
+        #expect(arguments.contains("POSTGRES_PASSWORD") && !arguments.contains(where: { $0.hasPrefix("POSTGRES_PASSWORD=") }), "the password comes from the environment")
+        #expect(arguments.contains("--restart") && arguments.contains("cora-brain-db:/var/lib/postgresql/data"), "back with the VM, data in its own volume")
+        #expect(arguments.last == "pgvector/pgvector:0.8.6-pg17")
+        #expect(LocalSpace.publishedPort("127.0.0.1:5443\n") == 5443)
+        #expect(LocalSpace.publishedPort("0.0.0.0:5442\n[::]:5442\n") == nil, "a port open to the network is not the space's")
+        #expect(LocalSpace.publishedPort("Error response from daemon: No such container: cora-brain-db") == nil)
+        #expect(LocalSpace.firstFreePort(from: 5442, count: 5, isFree: { $0 >= 5444 }) == 5444, "the next free port when 5442 is taken")
+        #expect(LocalSpace.firstFreePort(from: 5442, count: 2, isFree: { _ in false }) == nil)
+    }
+
+    @Test func aPortTakenOnTheLoopbackIsNotOffered() throws {
+        let handle = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(handle >= 0)
+        defer { close(handle) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(handle, $0, length) == 0 && listen(handle, 1) == 0 && getsockname(handle, $0, &length) == 0 }
+        }
+        try #require(bound)
+        let port = Int(UInt16(bigEndian: address.sin_port))
+        #expect(!LocalSpace.loopbackPortIsFree(port), "something listens on 127.0.0.1:\(port)")
+        #expect(LocalSpace.firstFreePort(from: port, count: 3) != port)
+    }
+
+    @Test func ollamaListsTheEmbeddingModelWithOrWithoutItsTag() {
+        let tags = Data(#"{"models":[{"name":"bge-m3:latest","model":"bge-m3:latest"},{"name":"ministral-3:3b"}]}"#.utf8)
+        #expect(LocalSpace.ollamaHas("bge-m3", tags: tags))
+        #expect(!LocalSpace.ollamaHas("bge-m3", tags: Data(#"{"models":[{"name":"bge-m3-large:latest"}]}"#.utf8)))
+        #expect(!LocalSpace.ollamaHas("bge-m3", tags: Data("not json".utf8)))
+        #expect(LocalSpace.embedModel == "bge-m3", "the server's default brainEmbedModel")
     }
 }
 #endif

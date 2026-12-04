@@ -14,6 +14,28 @@ public struct LocalSpace: Sendable {
     public static let vmProfile = "cora"
     public static let boxImage = "cora-box:latest"
 
+    /// The company brain: Postgres with pgvector in a container of its own in the VM, the one deploy/linux.sh runs on Linux,
+    /// published only on this Mac's loopback. The server reads its URL, password included, from the space's settings.
+    public static let brainContainer = "cora-brain-db"
+    public static let brainImage = "pgvector/pgvector:0.8.6-pg17"
+    /// The port deploy/linux.sh uses; the next free one when something else on this Mac holds it.
+    public static let brainPort = 5442
+    public static let brainUser = "cora"
+    public static let brainDatabase = "cora_brain"
+    /// What the server reads; on Linux bin/run.sh fills it from hush CORA_BRAIN_DATABASE_URL.
+    public static let brainSetting = "BRAIN_DATABASE_URL"
+    /// The brain searches by meaning with the server's default embedding model (brainEmbedModel in store.js) on this Mac's Ollama.
+    public static let embedModel = "bge-m3"
+    public static let ollama = URL(string: "http://127.0.0.1:11434")!
+
+    /// Whether `/api/tags` of an Ollama lists `model` (bare, or with a tag such as bge-m3:latest).
+    public static func ollamaHas(_ model: String, tags: Data) -> Bool {
+        let models = ((try? JSONSerialization.jsonObject(with: tags)) as? [String: Any])?["models"] as? [[String: Any]] ?? []
+        return models.contains { entry in
+            [entry["name"], entry["model"]].compactMap { $0 as? String }.contains { $0 == model || $0 == "\(model):latest" }
+        }
+    }
+
     public let root: URL
     /// Colima, Lima and Docker keep their state here: a short path, because their sockets live in it.
     public let runtime: URL
@@ -92,9 +114,67 @@ public struct LocalSpace: Sendable {
         return (0..<bytes).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
     }
 
-    /// The settings only this Mac knows: the panel password and the session key. Models and their keys are set per agent in the panel.
+    /// The URL of the brain's container, with the password this Mac made for it.
+    public static func brainURL(password: String, port: Int = LocalSpace.brainPort) -> String {
+        "postgres://\(brainUser):\(password)@127.0.0.1:\(port)/\(brainDatabase)"
+    }
+
+    /// The password and port of a URL this app made for the space's own container; nil for any other database, which the app leaves alone.
+    public static func brainAccess(_ url: String) -> (password: String, port: Int)? {
+        guard let parts = URLComponents(string: url), parts.scheme == "postgres", parts.host == "127.0.0.1", let port = parts.port,
+              parts.user == brainUser, parts.path == "/\(brainDatabase)", let password = parts.password, !password.isEmpty else { return nil }
+        return (password, port)
+    }
+
+    /// `docker run` for the brain's container: it comes back with the VM and keeps its data in a volume of its own.
+    /// The password reaches it from the Docker client's environment, never from the arguments.
+    public static func brainRunArguments(port: Int = LocalSpace.brainPort) -> [String] {
+        ["run", "-d", "--name", brainContainer, "--restart", "unless-stopped",
+         "-e", "POSTGRES_USER=\(brainUser)", "-e", "POSTGRES_DB=\(brainDatabase)", "-e", "POSTGRES_PASSWORD",
+         "-p", "127.0.0.1:\(port):5432", "-v", "\(brainContainer):/var/lib/postgresql/data", brainImage]
+    }
+
+    /// The port `docker port <container> 5432` prints, published on this Mac's loopback.
+    public static func publishedPort(_ output: String) -> Int? {
+        output.split(separator: "\n").lazy.compactMap { line -> Int? in
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("127.0.0.1:") else { return nil }
+            return Int(text.dropFirst("127.0.0.1:".count))
+        }.first
+    }
+
+    /// The first of `count` ports from `start` that `isFree` accepts.
+    public static func firstFreePort(from start: Int = LocalSpace.brainPort, count: Int = 20, isFree: (Int) -> Bool = LocalSpace.loopbackPortIsFree) -> Int? {
+        (start..<(start + count)).first(where: isFree)
+    }
+
+    /// Whether a program on this Mac could listen on 127.0.0.1:`port`, as Lima needs to forward the VM's port to it.
+    public static func loopbackPortIsFree(_ port: Int) -> Bool {
+        let handle = socket(AF_INET, SOCK_STREAM, 0)
+        guard handle >= 0 else { return false }
+        defer { close(handle) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port).bigEndian)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(handle, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+        }
+    }
+
+    /// The settings only this Mac knows: the panel password, the session key and the key of the panel's web notifications
+    /// (VAPID, as deploy/linux.sh makes it). Models and their keys are set per agent in the panel.
     public static func secrets() -> [String: String] {
-        ["CORA_ADMIN_PASSWORD": secret(bytes: 16), "CORA_SESSION_KEY": secret(bytes: 32)]
+        ["CORA_ADMIN_PASSWORD": secret(bytes: 16), "CORA_SESSION_KEY": secret(bytes: 32), "VAPID_KEY": secret(bytes: 32)]
+    }
+
+    /// The settings of a space made by an older app with the secrets it lacks added; nil when nothing is missing.
+    /// What is there is never replaced: a new session key would sign everyone out.
+    public static func completed(_ values: [String: String], with fresh: [String: String] = LocalSpace.secrets()) -> [String: String]? {
+        var result = values
+        for (key, value) in fresh where (values[key] ?? "").isEmpty { result[key] = value }
+        return result == values ? nil : result
     }
 
     /// `NAME='value'` lines a POSIX shell reads with `set -a; . file`.
