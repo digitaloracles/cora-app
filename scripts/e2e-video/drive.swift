@@ -651,6 +651,9 @@ if let box {
 } else {
     fail("no panel in the window")
 }
+let isoFormat = ISO8601DateFormatter()
+isoFormat.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+let askedAt = isoFormat.string(from: Date())
 type(question)
 pause(0.5)
 press(36)
@@ -665,6 +668,17 @@ diagnose = {
 }
 pause(15)
 log("after 15s, last messages: " + run(node, ["--no-warnings", "-e", recent, db]).1)
+// The agent may first say it is on it: its reply is the last message once its turns in the chat have ended,
+// and stay ended for a while (a turn can be followed by another).
+let turns = "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1],{readOnly:true});const r=db.prepare(\"select count(*) n, coalesce(sum(status='running'),0) running, max(ended_at) ended from traces where started_at>=? and channel_id like 'web-%'\").get(process.argv[2]);process.stdout.write(JSON.stringify(r))"
+func turnsEnded() -> String? {
+    let text = run(node, ["--no-warnings", "-e", turns, db, askedAt]).1
+    return text.contains("\"running\":0") && !text.contains("\"n\":0") ? text : nil
+}
+var turnState = wait("the end of the agent's turn", timeout: 600, every: 3, turnsEnded)
+pause(15)
+turnState = wait("the end of the agent's turn", timeout: 600, every: 3, turnsEnded)
+log("the agent's turns in the chat: \(turnState)")
 let reply = wait("the agent's reply", timeout: 480, every: 2) { () -> String? in
     let text = run(node, ["--no-warnings", "-e", reader, db]).1.trimmingCharacters(in: .whitespacesAndNewlines)
     return text.hasPrefix("{") ? text : nil
@@ -681,9 +695,9 @@ guard containers.contains("cora-box-\(agentId)") else { fail("no cora-box contai
 let (catCode, written) = run(docker, ["exec", "-u", "agent", "cora-box-\(agentId)", "sh", "-c", "cat ~/work/\(marker).txt; echo; uname -m; cat /etc/debian_version"])
 log("inside cora-box-\(agentId) (\(catCode)): \(written.replacingOccurrences(of: "\n", with: " | "))")
 guard catCode == 0, written.contains(marker) else { fail("the file the agent wrote with its shell is not in its container") }
-let steps = run(node, ["--no-warnings", "-e", "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1],{readOnly:true});const r=db.prepare(\"select model, steps from traces where agent_id=? order by started_at desc limit 1\").get(process.argv[2]);process.stdout.write(r?r.model+' '+r.steps.slice(0,1500):'')", db, agentId]).1
+let steps = run(node, ["--no-warnings", "-e", "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1],{readOnly:true});const r=db.prepare(\"select model, status, steps from traces where agent_id=? and started_at>=? and channel_id like 'web-%' order by started_at desc limit 1\").get(process.argv[2],process.argv[3]);if(r){const s=JSON.parse(r.steps);process.stdout.write(JSON.stringify({model:r.model,status:r.status,tools:s.filter(x=>x.type==='tool').map(x=>x.name),web:s.filter(x=>x.type==='tool'&&(x.name==='open_url'||x.name==='browser')).map(x=>({name:x.name,args:x.args,ok:x.ok,result:String(x.result||'').slice(0,160)}))}))}", db, agentId, askedAt]).1
 log("the turn's trace: \(steps)")
-guard steps.contains("open_url") || steps.contains("browser") else { fail("the agent did not use its browser") }
+guard steps.contains("\"name\":\"open_url\"") || steps.contains("\"name\":\"browser\"") else { fail("the agent did not use its browser") }
 
 // 4c. Its desktop: Xvfb, the window manager, VNC and noVNC running in the container, Chromium on example.com,
 // and the panel's Desktop tab showing it through the port Lima forwards from the VM.
@@ -695,10 +709,17 @@ for line in services.split(separator: "\n") {
 }
 // Cora closes the turn's temporary tabs when it ends, and Chromium can leave with its last window: the desktop's
 // Chromium opens example.com again through the helper the agent's open_url uses, and must read its title.
+// A cold Chromium on this slow VM can answer later than the helper waits: every attempt is logged.
 let desktopHelper = appPath + "/Contents/Resources/cora-server/box/cdp.mjs"
 let viaHelper = "\"$0\" exec -i -u agent -w /home/agent -e HOME=/home/agent -e DISPLAY=:1 \"$1\" node --input-type=module - \"$2\" \"$3\" < \"$4\""
-let (tabCode, tabAnswer) = run("/bin/sh", ["-c", viaHelper, docker, "cora-box-\(agentId)", "open", "https://example.com", desktopHelper])
-log("the desktop's Chromium opens example.com (\(tabCode)): \(tabAnswer.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))")
+var tabCode: Int32 = 1
+var tabAnswer = ""
+let tabDeadline = Date().addingTimeInterval(120)
+repeat {
+    (tabCode, tabAnswer) = run("/bin/sh", ["-c", viaHelper, docker, "cora-box-\(agentId)", "open", "https://example.com", desktopHelper])
+    log("the desktop's Chromium opens example.com (\(tabCode)): \(tabAnswer.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))")
+    if tabCode != 0 { pause(5) }
+} while tabCode != 0 && Date() < tabDeadline
 guard tabCode == 0 else { fail("the desktop's Chromium does not open a page") }
 let browserTitle = wait("example.com's title in the desktop's Chromium", timeout: 30, every: 2) { () -> String? in
     let (_, answer) = run("/bin/sh", ["-c", viaHelper, docker, "cora-box-\(agentId)", "targets", "", desktopHelper])
