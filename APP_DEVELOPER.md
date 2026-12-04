@@ -10,13 +10,13 @@ Test it from the notarized DMG on a clean Mac, not from a development build on a
 
 - the space answers on `127.0.0.1:4370` and the window shows the panel on **New agent**;
 - `claude`, `codex`, `grok`, `dsh` and `hermes` are each found in the space's `harness/bin`, `~/.local/bin` or the login `PATH` and answer `--version` (the driver logs the engines the wizard ticked and where each one ended up);
+- right after the wizard, the company brain's `cora-brain-db` container runs in the VM, published on `127.0.0.1` only, the space's settings carry `BRAIN_DATABASE_URL` and `VAPID_KEY`, and the panel's Brain page is connected;
 - an agent created in the panel saves its model and key in the Brain tab (checked in the database);
 - the agent writes a file with its shell inside its `cora-box` container, opens a page with its browser (`open_url` in its turn), and the panel's Desktop tab shows its desktop;
-- the company brain's `cora-brain-db` container runs in the VM, published on `127.0.0.1` only, the space's settings carry `BRAIN_DATABASE_URL` and `VAPID_KEY`, and the panel's Brain page is connected;
 - with the app quit the space still answers, the brain keeps a page it was given and finds it by search (also after the LaunchAgent restarts a killed server), and the panel's web notifications have their key;
 - a space turned back into one made by 0.3.7 (no `BRAIN_DATABASE_URL`, no `VAPID_KEY`, no brain container or volume) gets both back when the app opens, with every earlier setting unchanged (`older.mjs`).
 
-The panel's floating chat button («Chat con Lia» in the Italian run) can cover controls that fall in the window's bottom right corner: the driver presses those as accessibility actions.
+The panel's floating chat button («Chat con Lia» in the Italian run) can cover controls that fall in the window's bottom right corner. In the agent's Brain tab the driver finds each control again once the model chain has redrawn, scrolls it clear with the mouse wheel and clicks it, and checks that the Account list opened (else the focus and the down arrow, then an accessibility press); what the page cannot bring clear, and **Salva** in the save bar, it presses as accessibility actions. The two checks with the app quit run even when the journey stopped, so every run reports an older space's brain. Started by hand (`gh workflow run e2e-video.yml --ref <branch>`), the job replays on the DMG of the run in `scripts/e2e-video/dmg-run`.
 
 Releases follow [`RELEASING.md`](RELEASING.md). For a release, check the downloaded zip: version and build in `Info.plist`, both native architectures of the server's native modules, and that the box hash of the bundled `box/` matches a published `cora-box-<hash>` release with both `cora-box-arm64.tar.gz` and `cora-box-x86_64.tar.gz`.
 

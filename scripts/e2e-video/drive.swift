@@ -332,6 +332,23 @@ for command in ["claude", "codex", "grok", "dsh", "hermes"] {
     log("engine \(command): \(found.replacingOccurrences(of: NSHomeDirectory(), with: "~")) \(version.prefix(80))")
 }
 
+// 3b. The company brain, complete as on a Linux server: Postgres with pgvector in its own container in the VM,
+// published on this Mac's loopback only, and its URL in the space's settings (never printed).
+let docker = appPath + "/Contents/Resources/cora-vm/bin/docker"
+let env = (try? String(contentsOfFile: spaceFolder + "/env", encoding: .utf8)) ?? ""
+let host = env.split(separator: "\n").first { $0.hasPrefix("DOCKER_HOST=") }.map { String($0.dropFirst(12)).trimmingCharacters(in: CharacterSet(charactersIn: "'")) } ?? ""
+setenv("DOCKER_HOST", host, 1)
+setenv("DOCKER_CONFIG", NSHomeDirectory() + "/.cora-local/docker", 1)
+let (brainCode, brainState) = run(docker, ["inspect", "--format", "{{.State.Running}} {{.Config.Image}}", "cora-brain-db"])
+log("brain's database (\(brainCode)): \(brainState.trimmingCharacters(in: .whitespacesAndNewlines))")
+guard brainCode == 0, brainState.hasPrefix("true pgvector/pgvector:") else { fail("the brain's database is not running in the VM") }
+let (_, brainPublished) = run(docker, ["port", "cora-brain-db", "5432"])
+log("brain's database published on \(brainPublished.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " | "))")
+guard brainPublished.split(separator: "\n").allSatisfy({ $0.hasPrefix("127.0.0.1:") }), !brainPublished.isEmpty else { fail("the brain's database is not on the loopback only") }
+guard env.split(separator: "\n").contains(where: { $0.hasPrefix("BRAIN_DATABASE_URL='postgres://cora:") }) else { fail("the space's settings have no BRAIN_DATABASE_URL") }
+guard env.split(separator: "\n").contains(where: { $0.hasPrefix("VAPID_KEY='") }) else { fail("the space's settings have no VAPID_KEY") }
+log("the space's settings carry BRAIN_DATABASE_URL and VAPID_KEY (values not shown)")
+
 // 4. The panel opens in the window, signed in: a new agent, then a real question to it.
 func webArea() -> AXUIElement? { find(cora, { string($0, kAXRoleAttribute) == "AXWebArea" }) }
 func composer(_ web: AXUIElement) -> AXUIElement? {
@@ -345,12 +362,44 @@ func composer(_ web: AXUIElement) -> AXUIElement? {
 _ = wait("the panel in the window", timeout: 60) { webArea() }
 pause(3)
 
-// The panel opens on its New agent page: the agent is made there, as in any Cora space.
-let nameField = wait("the New agent page's name field", timeout: 40) { () -> AXUIElement? in
+/// A link of the panel, by the page it leads to.
+func link(_ hash: String, _ what: String) -> AXUIElement {
+    wait(what, timeout: 30) { () -> AXUIElement? in
+        guard let web = webArea() else { return nil }
+        return find(web, limit: 20000) { element in
+            guard string(element, kAXRoleAttribute) == "AXLink" else { return false }
+            let url = (value(element, "AXURL") as? URL)?.absoluteString ?? (value(element, "AXURL") as? String) ?? ""
+            return url.hasSuffix(hash)
+        }
+    }
+}
+func agentNameField() -> AXUIElement? {
     guard let web = webArea() else { return nil }
     return find(web, limit: 20000) { string($0, kAXRoleAttribute) == "AXTextField" && string($0, "AXPlaceholderValue").contains("Marta") }
 }
+
+// The panel opens on its New agent page, signed in.
+_ = wait("the New agent page's name field", timeout: 40) { agentNameField() }
 shot("new-agent")
+
+// 3c. The panel's Brain page, the one a space made by the 0.3.7 app opened on «Il brain non è collegato».
+reveal(link("#/brain", "the panel's Brain link"), "Brain")
+_ = wait("the Brain page connected", timeout: 40) { () -> AXUIElement? in
+    guard let web = webArea() else { return nil }
+    if find(web, limit: 20000, { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("non è collegato") }) != nil {
+        fail("the panel says the brain is not connected")
+    }
+    return find(web, limit: 20000) { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("messaggi cercabili") }
+}
+log("the panel's Brain page is connected")
+pause(2)
+shot("company-brain")
+
+// The agent is made on the New agent page, as in any Cora space: Agenti, then Nuovo agente.
+reveal(link("#/agenti", "the panel's Agenti link"), "Agenti")
+pause(1.5)
+reveal(link("#/new", "the New agent link"), "Nuovo agente")
+let nameField = wait("the New agent page's name field", timeout: 40) { agentNameField() }
 click(nameField, "the agent's name")
 type("Lia")
 pause(0.8)
@@ -397,37 +446,133 @@ let deepseek = wait("the DeepSeek Harness card", timeout: 30) { lookFor(deepseek
 shot("brain")
 reveal(deepseek, "DeepSeek Harness")
 pause(2)
-let account = wait("the main model's Account list", timeout: 20) {
-    lookFor { ["AXPopUpButton", "AXButton", "AXMenuButton", "AXComboBox"].contains(string($0, kAXRoleAttribute)) && label($0, depth: 1).contains("Account del modello principale") }
-}
-reveal(account, "Account")
-pause(1.2)
-shot("brain-account")
-var addKey: AXUIElement?
-let rowsBy = Date().addingTimeInterval(8)
-while Date() < rowsBy, addKey == nil {
-    if let list = lookFor({ string($0, kAXRoleAttribute) == "AXList" && label($0, depth: 3).contains("Chiave dello space") }) {
-        addKey = find(list, limit: 400) { string($0, kAXRoleAttribute) != "AXList" && (frame($0)?.height ?? 0) > 0 && label($0, depth: 2).contains("Aggiungi la tua chiave") }
+
+/// The same element found twice a second apart: the chain redraws a link once what it reads for it arrives,
+/// and an element found before that answers no more.
+func settled(_ what: String, timeout: Double = 20, _ match: @escaping (AXUIElement) -> Bool) -> AXUIElement {
+    var last: AXUIElement?
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if let now = lookFor(match) {
+            if let last, CFEqual(now, last) { return now }
+            last = now
+        }
+        pause(1)
     }
-    if addKey == nil { pause(0.5) }
+    if let last { return last }
+    fail("timed out after \(Int(timeout))s waiting for \(what)")
 }
-if let addKey {
-    reveal(addKey, "Aggiungi la tua chiave")
+/// What of the panel is on screen: the web area inside the window.
+func visibleArea() -> CGRect? {
+    guard let web = webArea(), let area = frame(web) else { return nil }
+    guard let window = value(web, kAXWindowAttribute).map({ $0 as! AXUIElement }), let bounds = frame(window) else { return area }
+    return area.intersection(bounds)
+}
+/// Clear of the window's edges and of the floating «Chat con …» button in its bottom right corner, with `room` below it.
+func clear(_ rect: CGRect, in area: CGRect, room: CGFloat = 130) -> Bool { rect.minY >= area.minY + 30 && rect.maxY <= area.maxY - room }
+/// Scrolls the panel with the mouse wheel, as a person does, until the element is clear; found again after each turn.
+/// Answers the element and whether it came clear.
+func inView(_ what: String, room: CGFloat = 130, _ match: @escaping (AXUIElement) -> Bool) -> (AXUIElement, Bool) {
+    var element = settled(what, match)
+    var direction: Int32 = 1
+    var still = 0
+    for _ in 0..<30 {
+        guard let area = visibleArea(), let rect = frame(element), rect.height > 0 else { break }
+        if clear(rect, in: area, room: room) { return (element, true) }
+        let below = rect.maxY > area.maxY - room
+        let point = CGPoint(x: min(max(rect.midX, area.minX + 60), area.maxX - 60), y: area.midY)
+        if abs(cursor.x - point.x) + abs(cursor.y - point.y) > 4 { move(to: point, seconds: 0.35) }
+        // Negative lines move the page down; this Mac's scrolling setting may turn them, and the first turn tells.
+        CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: (below ? -3 : 3) * direction, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+        pause(0.6)
+        element = lookFor(match) ?? element
+        guard let after = frame(element) else { continue }
+        if abs(after.midY - rect.midY) < 1 { still += 1; if still >= 3 { break } ; continue }
+        still = 0
+        if (below && after.midY > rect.midY) || (!below && after.midY < rect.midY) { direction = -direction }
+    }
+    // The page may end before `room` is free under it: clear of the edges and of the chat button is enough to click.
+    if let area = visibleArea(), let rect = frame(element), rect.height > 0, clear(rect, in: area) { return (element, true) }
+    log("\(what) is not clear of the window's edges after scrolling: \(frame(element).map { "\($0)" } ?? "no frame") in \(visibleArea().map { "\($0)" } ?? "no area")")
+    return (element, false)
+}
+/// Brings the element into view and clicks it; one the page cannot bring clear is pressed as an accessibility action.
+func reach(_ what: String, room: CGFloat = 130, _ match: @escaping (AXUIElement) -> Bool) {
+    let (element, shown) = inView(what, room: room, match)
+    if shown { click(element, what); return }
+    log("press \(what)")
+    let pressed = AXUIElementPerformAction(element, kAXPressAction as CFString)
+    if pressed != .success { log("\(what): accessibility press answered \(pressed.rawValue)") }
+}
+/// Polls for up to `seconds` without failing.
+func within(_ seconds: Double, _ probe: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    repeat { if probe() { return true }; pause(0.4) } while Date() < deadline
+    return false
+}
+
+// The Account list: a button that opens a list with a search field, the space's key first and «Aggiungi la tua chiave» last.
+let accountMatch: (AXUIElement) -> Bool = {
+    ["AXPopUpButton", "AXButton", "AXMenuButton", "AXComboBox"].contains(string($0, kAXRoleAttribute)) && label($0, depth: 1).contains("Account del modello principale")
+}
+let accountSearch: (AXUIElement) -> Bool = { string($0, "AXPlaceholderValue") == "Cerca un account" && (frame($0)?.height ?? 0) > 0 }
+func accountOpen() -> Bool {
+    if let button = lookFor(accountMatch), (value(button, "AXExpanded") as? Bool) == true { return true }
+    return lookFor(accountSearch) != nil
+}
+var opened = false
+for attempt in 1...3 where !opened {
+    switch attempt {
+    case 1:
+        reach("Account", room: 330, accountMatch)
+    case 2:
+        let (account, _) = inView("the main model's Account list", room: 330, accountMatch)
+        log("the Account list did not open on a click: its button takes the focus, then the down arrow")
+        AXUIElementSetAttributeValue(account, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        pause(0.4)
+        press(125)
+    default:
+        log("the Account list did not open with the keyboard: accessibility press")
+        let (account, _) = inView("the main model's Account list", room: 330, accountMatch)
+        let pressed = AXUIElementPerformAction(account, kAXPressAction as CFString)
+        if pressed != .success { log("accessibility press answered \(pressed.rawValue)") }
+    }
+    opened = within(5) { accountOpen() }
+}
+guard opened else {
+    let button = lookFor(accountMatch)
+    fail("the Account list does not open: \(button.map { "\(string($0, kAXRoleAttribute)) expanded \(String(describing: value($0, "AXExpanded"))) at \(frame($0).map { "\($0)" } ?? "?")" } ?? "its button is gone")")
+}
+pause(0.8)
+shot("brain-account")
+// «Aggiungi la tua chiave» ends the list: clicked when it shows, otherwise the search field has the focus and
+// the up arrow from the first account reaches the last row, then Return.
+let keyMatch: (AXUIElement) -> Bool = {
+    ["AXTextField", "AXSecureTextField"].contains(string($0, kAXRoleAttribute)) && string($0, "AXPlaceholderValue").contains("chiave API")
+}
+let search = lookFor(accountSearch)
+let row = lookFor { element in
+    guard !["AXButton", "AXLink", "AXWebArea", "AXList"].contains(string(element, kAXRoleAttribute)), let rect = frame(element), rect.height > 0, rect.height < 80 else { return false }
+    guard let search, let field = frame(search), rect.minY > field.maxY else { return false }
+    return label(element, depth: 2).contains("Aggiungi la tua chiave")
+}
+if let row, let rect = frame(row), let area = visibleArea(), clear(rect, in: area) {
+    click(row, "Aggiungi la tua chiave")
 } else {
-    // The search field has the focus: one step up from the first account is the last row, «Aggiungi la tua chiave».
-    log("the Account list's rows not found by accessibility: choosing Aggiungi la tua chiave with the keyboard")
+    log("«Aggiungi la tua chiave» is not on screen in the list: the up arrow and Return")
     press(126)
     press(36)
 }
-pause(1.5)
-let keyField = wait("the API key field", timeout: 20) {
-    lookFor { ["AXTextField", "AXSecureTextField"].contains(string($0, kAXRoleAttribute)) && string($0, "AXPlaceholderValue").contains("chiave API") }
+if !within(10, { lookFor(keyMatch) != nil }) {
+    log("no key field yet: the up arrow and Return in the list, if it is still open")
+    if accountOpen() { press(126); press(36) }
 }
-reveal(keyField, "DeepSeek Platform key")
+let (keyField, keyShown) = inView("the API key field", keyMatch)
+if keyShown { click(keyField, "DeepSeek Platform key") } else { AXUIElementSetAttributeValue(keyField, kAXFocusedAttribute as CFString, kCFBooleanTrue); pause(0.4) }
 type(key, every: 12_000)
 pause(0.6)
 shot("brain-key")
-reveal(webButton("Aggiungi la tua chiave"), "Aggiungi la tua chiave")
+reach("the button Aggiungi la tua chiave") { string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 4).contains("Aggiungi la tua chiave") }
 // The server tries the key with DeepSeek: a key it takes closes the field and becomes the main model's account.
 _ = wait("DeepSeek to take the key", timeout: 90, every: 1) { () -> Bool? in
     guard webArea() != nil else { return nil }
@@ -443,24 +588,28 @@ _ = wait("DeepSeek to take the key", timeout: 90, every: 1) { () -> Bool? in
 }
 log("DeepSeek took the key: it is the main model's account")
 pause(1)
-if let done = lookFor({ string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 2).contains("Fatto") }) {
-    reveal(done, "Fatto")
+if lookFor({ string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 2).contains("Fatto") }) != nil {
+    reach("Fatto") { string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 2).contains("Fatto") }
     pause(1)
 }
-// The panel's floating "Chat con Lia" button can sit over the save bar: Save is pressed as an accessibility action.
-let save = webButton("Salva")
-AXUIElementPerformAction(save, "AXScrollToVisible" as CFString)
-pause(0.8)
-log("press Salva")
-AXUIElementPerformAction(save, kAXPressAction as CFString)
-pause(2.5)
-shot("brain-saved")
+// The panel's floating "Chat con Lia" button can sit over the save bar: Save is pressed as an accessibility action,
+// found again right before, and pressed again while the agent's record has not changed.
 let agentsQuery = "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1],{readOnly:true});process.stdout.write(JSON.stringify(db.prepare(\"select json_extract(data,'$.name') name, json_extract(data,'$.model') model, json_extract(data,'$.credentialId') credential from agents\").all()))"
 var agentModel = ""
-for _ in 0..<10 {
-    agentModel = run("/Applications/Cora.app/Contents/MacOS/cora-node", ["--no-warnings", "-e", agentsQuery, NSHomeDirectory() + "/Library/Application Support/Cora/Local/home/cora.db"]).1
-    if agentModel.contains("deepseek") { break }
-    pause(1)
+for attempt in 1...3 where !agentModel.contains("deepseek") {
+    let save = settled("the button Salva") { string($0, kAXRoleAttribute) == "AXButton" && label($0, depth: 4).contains("Salva") }
+    AXUIElementPerformAction(save, "AXScrollToVisible" as CFString)
+    pause(0.8)
+    log(attempt == 1 ? "press Salva" : "press Salva again")
+    let pressed = AXUIElementPerformAction(save, kAXPressAction as CFString)
+    if pressed != .success { log("Salva: accessibility press answered \(pressed.rawValue)") }
+    pause(2.5)
+    if attempt == 1 { shot("brain-saved") }
+    for _ in 0..<10 {
+        agentModel = run("/Applications/Cora.app/Contents/MacOS/cora-node", ["--no-warnings", "-e", agentsQuery, NSHomeDirectory() + "/Library/Application Support/Cora/Local/home/cora.db"]).1
+        if agentModel.contains("deepseek") { break }
+        pause(1)
+    }
 }
 log("agents in the space's database: \(agentModel)")
 guard agentModel.contains("deepseek"), !agentModel.contains("\"credential\":null"), !agentModel.contains("\"credential\":\"\"") else { fail("the agent did not take DeepSeek and its key from its Brain tab") }
@@ -508,11 +657,6 @@ pause(5)
 shot("reply")
 
 // 4b. The agent's computer: its own cora-box container in the VM, where its shell really ran.
-let docker = appPath + "/Contents/Resources/cora-vm/bin/docker"
-let env = (try? String(contentsOfFile: NSHomeDirectory() + "/Library/Application Support/Cora/Local/env", encoding: .utf8)) ?? ""
-let host = env.split(separator: "\n").first { $0.hasPrefix("DOCKER_HOST=") }.map { String($0.dropFirst(12)).trimmingCharacters(in: CharacterSet(charactersIn: "'")) } ?? ""
-setenv("DOCKER_HOST", host, 1)
-setenv("DOCKER_CONFIG", NSHomeDirectory() + "/.cora-local/docker", 1)
 let agentId = run(node, ["--no-warnings", "-e", "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1],{readOnly:true});process.stdout.write(db.prepare(\"select id from agents order by position limit 1\").get().id)", db]).1
 let (ps, containers) = run(docker, ["ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"])
 log("containers in the VM (\(ps)): \(containers.replacingOccurrences(of: "\n", with: " | "))")
@@ -544,37 +688,6 @@ if let hostPort = published.split(separator: "\n").first?.split(separator: ":").
 reveal(tab("desktop"), "Desktop")
 pause(12)
 shot("desktop")
-
-// 4d. The company brain, complete as on a Linux server: Postgres with pgvector in its own container in the VM,
-// published on this Mac's loopback only, its URL in the space's settings (never printed), the panel's Brain page connected.
-let (brainCode, brainState) = run(docker, ["inspect", "--format", "{{.State.Running}} {{.Config.Image}}", "cora-brain-db"])
-log("brain's database (\(brainCode)): \(brainState.trimmingCharacters(in: .whitespacesAndNewlines))")
-guard brainCode == 0, brainState.hasPrefix("true pgvector/pgvector:") else { fail("the brain's database is not running in the VM") }
-let (_, brainPublished) = run(docker, ["port", "cora-brain-db", "5432"])
-log("brain's database published on \(brainPublished.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " | "))")
-guard brainPublished.split(separator: "\n").allSatisfy({ $0.hasPrefix("127.0.0.1:") }), !brainPublished.isEmpty else { fail("the brain's database is not on the loopback only") }
-guard env.split(separator: "\n").contains(where: { $0.hasPrefix("BRAIN_DATABASE_URL='postgres://cora:") }) else { fail("the space's settings have no BRAIN_DATABASE_URL") }
-guard env.split(separator: "\n").contains(where: { $0.hasPrefix("VAPID_KEY='") }) else { fail("the space's settings have no VAPID_KEY") }
-log("the space's settings carry BRAIN_DATABASE_URL and VAPID_KEY (values not shown)")
-let brainLink = wait("the panel's Brain link", timeout: 30) { () -> AXUIElement? in
-    guard let web = webArea() else { return nil }
-    return find(web, limit: 20000) { element in
-        guard string(element, kAXRoleAttribute) == "AXLink" else { return false }
-        let url = (value(element, "AXURL") as? URL)?.absoluteString ?? (value(element, "AXURL") as? String) ?? ""
-        return url.hasSuffix("#/brain")
-    }
-}
-reveal(brainLink, "Brain")
-_ = wait("the Brain page connected", timeout: 40) { () -> AXUIElement? in
-    guard let web = webArea() else { return nil }
-    if find(web, limit: 20000, { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("non è collegato") }) != nil {
-        fail("the panel says the brain is not connected")
-    }
-    return find(web, limit: 20000) { string($0, kAXRoleAttribute) == "AXStaticText" && string($0, kAXValueAttribute).contains("messaggi cercabili") }
-}
-log("the panel's Brain page is connected")
-pause(2)
-shot("company-brain")
 
 // 5. The menu bar, untouched: the same popover, now on the space of this Mac.
 if let bar = value(cora, "AXExtrasMenuBar"), let item = children(bar as! AXUIElement).first {
