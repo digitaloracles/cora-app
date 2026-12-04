@@ -520,8 +520,8 @@ func accountOpen() -> Bool {
     if let button = lookFor(accountMatch), (value(button, "AXExpanded") as? Bool) == true { return true }
     return lookFor(accountSearch) != nil
 }
-var opened = false
-for attempt in 1...3 where !opened {
+var listOpened = false
+for attempt in 1...3 where !listOpened {
     switch attempt {
     case 1:
         reach("Account", room: 330, accountMatch)
@@ -537,9 +537,9 @@ for attempt in 1...3 where !opened {
         let pressed = AXUIElementPerformAction(account, kAXPressAction as CFString)
         if pressed != .success { log("accessibility press answered \(pressed.rawValue)") }
     }
-    opened = within(5) { accountOpen() }
+    listOpened = within(5) { accountOpen() }
 }
-guard opened else {
+guard listOpened else {
     let button = lookFor(accountMatch)
     fail("the Account list does not open: \(button.map { "\(string($0, kAXRoleAttribute)) expanded \(String(describing: value($0, "AXExpanded"))) at \(frame($0).map { "\($0)" } ?? "?")" } ?? "its button is gone")")
 }
