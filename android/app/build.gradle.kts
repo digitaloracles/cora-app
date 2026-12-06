@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -113,7 +115,7 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
         )
         val hits = mutableListOf<String>()
         var dexCount = 0
-        java.util.zip.ZipFile(apk).use { zf ->
+        ZipFile(apk).use { zf ->
             zf.entries().asSequence().filter { it.name.endsWith(".dex") }.forEach { entry ->
                 dexCount += 1
                 val latin1 = String(zf.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
