@@ -70,7 +70,7 @@ jobs:
         run: |
           npm run build:linux
           cd dist
-          sha256sum Cora-linux-x64.AppImage Cora-linux-x64.deb > SHA256SUMS-linux.txt
+          sha256sum *.AppImage *.deb > SHA256SUMS-linux.txt
           cat SHA256SUMS-linux.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -83,8 +83,8 @@ jobs:
         with:
           name: Cora-Linux-x64
           path: |
-            desktop/dist/Cora-linux-x64.AppImage
-            desktop/dist/Cora-linux-x64.deb
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
             desktop/dist/SHA256SUMS-linux.txt
           if-no-files-found: error
       - name: Attach Linux packages to release tag
@@ -94,7 +94,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           gh release upload "$TAG" \
-            desktop/dist/Cora-linux-x64.AppImage \
-            desktop/dist/Cora-linux-x64.deb \
+            desktop/dist/*.AppImage \
+            desktop/dist/*.deb \
             desktop/dist/SHA256SUMS-linux.txt \
             --clobber

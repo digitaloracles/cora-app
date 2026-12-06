@@ -32,7 +32,9 @@
     "protocols": [
       {
         "name": "Cora Connect",
-        "schemes": ["cora"]
+        "schemes": [
+          "cora"
+        ]
       }
     ],
     "linux": {
@@ -47,15 +49,30 @@
         }
       },
       "target": [
-        { "target": "AppImage", "arch": ["x64"] },
-        { "target": "deb", "arch": ["x64"] }
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "artifactName": "Cora-linux-${arch}.${ext}"
     },
     "win": {
       "icon": "assets/icon.png",
       "target": [
-        { "target": "nsis", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "artifactName": "Cora-windows-${arch}.${ext}"
     },
@@ -70,5 +87,6 @@
     "electron": "^35.1.5",
     "electron-builder": "^26.0.12",
     "playwright": "^1.51.1"
-  }
+  },
+  "author": "Digital Oracles <info@usecora.space>"
 }

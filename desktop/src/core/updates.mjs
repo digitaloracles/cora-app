@@ -22,20 +22,21 @@ export function compareVersions(a, b) {
 
 export function selectPlatformAsset(assets, platform = process.platform, arch = process.arch) {
   const list = Array.isArray(assets) ? assets.filter((a) => a && typeof a.name === "string" && typeof a.browser_download_url === "string") : [];
-  const normArch = arch === "arm64" ? "arm64" : "x64";
+  const archTokens = arch === "arm64" ? ["arm64", "aarch64"] : ["x86_64", "amd64", "x64"];
+  const hasArch = (n) => archTokens.some((tok) => n.includes(tok));
   const match = (predicate) => list.find((a) => predicate(a.name.toLowerCase()));
   if (platform === "linux") {
     return (
-      match((n) => n.endsWith(".appimage") && n.includes(normArch)) ||
+      match((n) => n.endsWith(".appimage") && hasArch(n)) ||
       match((n) => n.endsWith(".appimage")) ||
-      match((n) => n.endsWith(".deb") && n.includes(normArch)) ||
+      match((n) => n.endsWith(".deb") && hasArch(n)) ||
       match((n) => n.endsWith(".deb")) ||
       null
     );
   }
   if (platform === "win32") {
     return (
-      match((n) => n.endsWith(".exe") && n.includes(normArch)) ||
+      match((n) => n.endsWith(".exe") && hasArch(n)) ||
       match((n) => n.endsWith(".exe")) ||
       null
     );
