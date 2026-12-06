@@ -49,3 +49,11 @@ Electron desktop app (`desktop/`) sharing the same API contract, design tokens, 
   - **Windows**: dedicated isolated WSL2 distribution (`cora-local`) exposing the Linux server and Docker containers on `127.0.0.1:4370`.
 - Commands (inside `desktop/`): `npm test`, `npm run e2e -- <cora-checkout> <out-dir>`, `npm run e2e:local -- <cora-checkout>`, `npm run build:linux`, `npm run build:win`.
 - CI: `.github/workflows/linux.yml` (`ubuntu-latest`: unit tests, Playwright Electron E2E in IT/EN, clean-Ubuntu Docker Local Space E2E, `.AppImage` + `.deb` packaging) and `.github/workflows/windows.yml` (`windows-latest`: unit tests, Playwright Electron E2E in IT/EN, NSIS `.exe` installer).
+
+## Android companion app (`android/`)
+
+Native Kotlin + Jetpack Compose + Material 3 companion app (`space.usecora.android`) at iOS parity:
+- `android/app/src/main/java/space/usecora/android/core/`: lenient JSON models (`Models.kt`), `cora://connect` pairing + PKCE `panelVerifier` cookie exchange (`Pairing.kt`), FCM deep-link routing (`NoticeRoute.kt`), OkHttp + SSE + FCM push registration client (`CoraClient.kt`), Keystore-backed `EncryptedSharedPreferences` (`SpaceStorage.kt`).
+- `push/CoraMessagingService.kt` + `CoraApplication.kt`: creates the high-importance `cora_alerts` notification channel on launch, registers FCM tokens on `/app/v1/push` (`provider: "fcm"`), and routes cold-start notification taps to the target space/plan/thread/agent.
+- `ui/`: 5-tab Compose UI (`Space` WebView with session cookie restoration and version-upgrade cache clearing, `Agents` + Owner Questions, `Subscriptions`, `Threads`, `Plans` with Close Plan confirmation dialog).
+- CI (`.github/workflows/android.yml`): JVM unit tests reusing `Tests/CoraKitTests/Fixtures/snapshot.json`, KVM Android API 34 emulator running `connectedDebugAndroidTest` (screenshots + cold-start notice deep link) and `scripts/android-e2e-real-server.mjs` against a real `digitaloracles/cora` server via `adb reverse`, plus APK & AAB packaging.

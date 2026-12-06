@@ -1,0 +1,171 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "android/**"
+      - "scripts/android-e2e-real-server.mjs"
+      - "Tests/CoraKitTests/Fixtures/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "scripts/android-e2e-real-server.mjs"
+      - "Tests/CoraKitTests/Fixtures/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+    inputs:
+      cora_ref:
+        description: digitaloracles/cora ref for real-server Android E2E
+        default: main
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      CORA_REF: ${{ github.event.inputs.cora_ref || vars.CORA_REF || 'main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: digitaloracles/cora
+          ref: ${{ env.CORA_REF }}
+          path: cora
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Configure Firebase and release upload signing
+        env:
+          GS_B64: ${{ secrets.CORA_ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+          KS_B64: ${{ secrets.CORA_ANDROID_KEYSTORE_BASE64 }}
+          SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          HAS_FIREBASE=false
+          HAS_SIGNING=false
+          if [ -n "$GS_B64" ]; then
+            printf '%s' "$GS_B64" | base64 --decode > android/app/google-services.json
+            python3 -c 'import json; d=json.load(open("android/app/google-services.json")); pkg=d["client"][0]["client_info"]["android_client_info"]["package_name"]; pid=d["project_info"]["project_id"]; assert pkg=="space.usecora.android", pkg; print(f"Firebase config ready: project={pid}, package={pkg}")'
+            HAS_FIREBASE=true
+          fi
+          if [ -n "$KS_B64" ]; then
+            printf '%s' "$KS_B64" | base64 --decode > "$RUNNER_TEMP/cora-upload.jks"
+            chmod 600 "$RUNNER_TEMP/cora-upload.jks"
+            echo "CORA_ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/cora-upload.jks" >> "$GITHUB_ENV"
+            HAS_SIGNING=true
+          fi
+          echo "HAS_FIREBASE=$HAS_FIREBASE" >> "$GITHUB_ENV"
+          echo "HAS_SIGNING=$HAS_SIGNING" >> "$GITHUB_ENV"
+          if [ "$SAME_REPO" = "true" ]; then
+            test "$HAS_FIREBASE" = "true" || { echo "Missing CORA_ANDROID_GOOGLE_SERVICES_JSON_BASE64 secret"; exit 1; }
+            test "$HAS_SIGNING" = "true" || { echo "Missing CORA_ANDROID_KEYSTORE_BASE64 secret"; exit 1; }
+          fi
+      - name: Unit tests (JVM + shared CoraKit fixture + MockWebServer FCM)
+        working-directory: android
+        run: gradle testDebugUnitTest --stacktrace
+      - name: Build debug APK, androidTest APK, signed release APK and signed release AAB
+        working-directory: android
+        env:
+          CORA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CORA_ANDROID_KEYSTORE_PASSWORD }}
+          CORA_ANDROID_KEY_ALIAS: ${{ secrets.CORA_ANDROID_KEY_ALIAS }}
+          CORA_ANDROID_KEY_PASSWORD: ${{ secrets.CORA_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle assembleDebug assembleAndroidTest assembleRelease bundleRelease --stacktrace
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Cora-android-debug.apk
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/Cora-android-release.apk
+          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            if [ "${HAS_SIGNING:-false}" = "true" ]; then
+              echo "Expected signed app-release.apk when signing is configured, found unsigned"
+              exit 1
+            fi
+            cp app/build/outputs/apk/release/app-release-unsigned.apk dist/Cora-android-release-unsigned.apk
+          else
+            echo "No release APK produced"
+            exit 1
+          fi
+          cp app/build/outputs/bundle/release/app-release.aab dist/Cora-android-release.aab
+          (cd dist && sha256sum * > SHA256SUMS-android.txt && cat SHA256SUMS-android.txt)
+      - name: Verify release APK/AAB signatures and compiled Firebase resources
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
+          if [ "${HAS_SIGNING:-false}" = "true" ]; then
+            test -f android/dist/Cora-android-release.apk
+            test ! -f android/dist/Cora-android-release-unsigned.apk
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs android/dist/Cora-android-release.apk | tee "$RUNNER_TEMP/apksigner.txt"
+            grep -qi "3c617a3a90799619d619803c222f9f1d5ab6dcdbd4024b31a9f1fa796d37f860" "$RUNNER_TEMP/apksigner.txt"
+            jarsigner -verify android/dist/Cora-android-release.aab | tee "$RUNNER_TEMP/jarsigner.txt"
+            grep -q "jar verified." "$RUNNER_TEMP/jarsigner.txt"
+            keytool -printcert -jarfile android/dist/Cora-android-release.aab | tee "$RUNNER_TEMP/aab-cert.txt"
+            tr -d ':' < "$RUNNER_TEMP/aab-cert.txt" | grep -qi "3c617a3a90799619d619803c222f9f1d5ab6dcdbd4024b31a9f1fa796d37f860"
+            echo "Verified signed AAB with upload certificate"
+          fi
+          if [ "${HAS_FIREBASE:-false}" = "true" ]; then
+            "$BUILD_TOOLS/aapt2" dump resources android/dist/Cora-android-release.apk > "$RUNNER_TEMP/apk-res.txt"
+            grep -q "google_app_id" "$RUNNER_TEMP/apk-res.txt"
+            grep -q "1:620573513584:android:674fcb42c55d3267a6a1b5" "$RUNNER_TEMP/apk-res.txt"
+            echo "Verified Firebase google_app_id compiled into release APK"
+          fi
+      - name: Install Cora server dependencies for real-server E2E
+        working-directory: cora
+        run: npm ci --no-audit --no-fund
+      - name: Enable KVM for hardware-accelerated emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Instrumented UI tests + real Cora server E2E on KVM Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -e
+            mkdir -p "$RUNNER_TEMP/android-shots/ui" "$RUNNER_TEMP/android-shots/real-server"
+            (cd android && gradle connectedDebugAndroidTest --stacktrace)
+            adb pull /sdcard/Android/data/space.usecora.android/files/cora-shots/. "$RUNNER_TEMP/android-shots/ui/" || true
+            node scripts/android-e2e-real-server.mjs cora "$RUNNER_TEMP/android-shots/real-server"
+            ls -la "$RUNNER_TEMP/android-shots/ui" "$RUNNER_TEMP/android-shots/real-server"
+      - name: Clean up signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cora-upload.jks" android/app/google-services.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-e2e-screenshots
+          path: ${{ runner.temp }}/android-shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cora-Android
+          path: android/dist/
+          if-no-files-found: error
+      - name: Attach Android artifacts to release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Cora $TAG" --notes "Cora $TAG" || true
+          gh release upload "$TAG" android/dist/* --clobber

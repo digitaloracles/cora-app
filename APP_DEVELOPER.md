@@ -40,3 +40,13 @@ Shared Electron desktop app (`desktop/`) for Linux (`.AppImage`, `.deb`) and Win
 - **Remote + `app_browser` + verified update E2E** (Playwright Electron against a real `digitaloracles/cora` server, IT and EN): `cd desktop && CORA_LOCALE=it xvfb-run -a node test/e2e-electron.mjs ../cora /tmp/cora-e2e-it` (on Windows PowerShell: `$env:CORA_LOCALE="it"; node test/e2e-electron.mjs ..\cora $env:TEMP\cora-e2e-it`)
 - **Packaged Linux Local Space E2E** (stages `server-bundle`, builds `dist/linux-unpacked/cora` with bundled `resources/server`, launches the packaged app with no `CORA_SERVER_SRC`, clicks **Create local space** in the UI, verifies `cora-brain-db`, `cora-local.service`, `/healthz` while running and after app close, and older-space upgrade): `cd desktop && node test/e2e-local-linux.mjs ../cora`
 - **Packaging**: `cd desktop && npm run build:linux` (`.AppImage` + `.deb` with bundled server) and `cd desktop && npm run build:win` (`Cora-windows-x64.exe` with bundled server).
+
+## Android (`android/`, `space.usecora.android`)
+
+- Build & test locally (JDK 17 + Gradle 8.11.1 + Android SDK 35) or via `.github/workflows/android.yml`:
+  - Unit tests: `cd android && gradle testDebugUnitTest`
+  - Instrumented UI tests (KVM emulator): `cd android && gradle connectedDebugAndroidTest`
+  - Real-server E2E on emulator: `node scripts/android-e2e-real-server.mjs <cora-checkout> <out-dir>` (bridges loopback Cora server with `adb reverse`, pairs via `cora://connect`, verifies tenant isolation and Keystore session restoration across `am force-stop`).
+- Release signing and Firebase CI secrets (stored in repository secrets and Mac Pro `hush`): `CORA_ANDROID_KEYSTORE_BASE64`, `CORA_ANDROID_KEYSTORE_PASSWORD`, `CORA_ANDROID_KEY_ALIAS` (`cora-upload`), `CORA_ANDROID_KEY_PASSWORD`, and `CORA_ANDROID_GOOGLE_SERVICES_JSON_BASE64`.
+- Upload certificate (`CN=Cora, O=MeaningTech, C=IT`): SHA-1 `B3DF5DC6E1BA8204579FA631675146B8167AE23D`, SHA-256 `3C617A3A90799619D619803C222F9F1D5AB6DCDBD4024B31A9F1FA796D37F860`. CI verifies `apksigner` against that SHA-256, `jarsigner -verify -strict` on the AAB, and compiled Firebase resources (`usecora-auth`, app ID `1:620573513584:android:674fcb42c55d3267a6a1b5`). Server-side FCM HTTP v1 uses service account `cora-fcm@usecora-auth.iam.gserviceaccount.com` (stored in Mac Pro `hush` as `CORA_FCM_SERVICE_ACCOUNT`).
+- Distribution targets signed APK on GitHub Releases and signed AAB on Google Play Internal track (`space.usecora.android`, MeaningTech developer account `8251285958681474916`), verified by installing from Google Play on the persistent test emulator before promotion.

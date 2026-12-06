@@ -8,5 +8,12 @@ DerivedData/
 # Desktop (Electron Linux/Windows)
 desktop/node_modules/
 desktop/dist/
-
 desktop/server-bundle/
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/dist/
+android/local.properties
+android/app/google-services.json

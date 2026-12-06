@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cora</string>
+    <string name="tab_space">Spazio</string>
+    <string name="tab_agents">Agenti</string>
+    <string name="tab_subscriptions">Abbonamenti</string>
+    <string name="tab_threads">Thread</string>
+    <string name="tab_plans">Piani</string>
+    <string name="spaces">Spazi</string>
+    <string name="add_space">Aggiungi uno spazio</string>
+    <string name="connect_space_title">Collega uno spazio Cora</string>
+    <string name="connect_space_subtitle">Entra nel pannello del tuo spazio e autorizza questo telefono: vedrai i tuoi agenti, le loro quote e cosa stanno facendo adesso.</string>
+    <string name="space_address">Indirizzo dello spazio</string>
+    <string name="connect">Collega</string>
+    <string name="connecting">Collego…</string>
+    <string name="cancel">Annulla</string>
+    <string name="disconnect">Scollega</string>
+    <string name="refresh">Aggiorna</string>
+    <string name="questions">Domande</string>
+    <string name="dismiss">Ignora</string>
+    <string name="active_plans">Piani aperti</string>
+    <string name="plan_history">Storico</string>
+    <string name="close_plan">Chiudi piano</string>
+    <string name="close_plan_confirm_title">Chiudere questo piano?</string>
+    <string name="close_plan_confirm_body">I passi non completati restano visibili nello storico.</string>
+    <string name="unrequested_title">Collegare questo telefono a %1$s?</string>
+    <string name="unrequested_body">Puoi seguire il lavoro, rispondere alle domande e chiudere i piani che gestisci.</string>
+    <string name="working">Al lavoro</string>
+    <string name="listening">In ascolto</string>
+    <string name="idle">In attesa</string>
+    <string name="off">Spento</string>
+    <string name="left">%1$d%% rimasto</string>
+    <string name="no_agents">In questo spazio non ci sono agenti per il tuo account.</string>
+    <string name="no_subscriptions">In questo spazio non ci sono abbonamenti.</string>
+    <string name="no_threads">Ancora nessun thread.</string>
+    <string name="no_plans">Nessun piano aperto adesso.</string>
+    <string name="blocked">Bloccato</string>
+    <string name="revoked">Questo dispositivo è stato revocato dallo spazio. Accedi di nuovo per ricollegarti.</string>
+    <string name="notification_channel_name">Avvisi Cora</string>
+    <string name="notification_channel_desc">Domande degli agenti, piani bloccati e avvisi sulle quote</string>
+</resources>
