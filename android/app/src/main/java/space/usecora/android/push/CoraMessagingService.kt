@@ -23,6 +23,7 @@ class CoraMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         val storage = SpaceStorage(applicationContext)
+        storage.saveFcmToken(token)
         serviceScope.launch {
             for (space in storage.listSpaces()) {
                 val deviceToken = storage.getToken(space.server) ?: continue

@@ -473,6 +473,7 @@ class SpacesViewModel(app: Application) : AndroidViewModel(app) {
         clients[stored.server] = CoraClient(stored.server, token)
         viewModelScope.launch { refreshSpace(stored.server) }
         startStream(stored.server, 0)
+        syncFcmToken(stored.server)
     }
 
     private suspend fun refreshSpace(server: String) {
@@ -579,11 +580,24 @@ class SpacesViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun updateFcmToken(fcmToken: String) {
+        if (fcmToken.isBlank()) return
+        storage.saveFcmToken(fcmToken)
+        for (server in clients.keys.toList()) {
+            syncFcmToken(server)
+        }
+    }
+
     private fun syncFcmToken(server: String) {
         val client = clients[server] ?: return
+        val cached = storage.getFcmToken()
+        if (!cached.isNullOrBlank()) {
+            viewModelScope.launch { runCatching { client.registerPush(cached) } }
+        }
         runCatching {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { fcmToken ->
                 if (!fcmToken.isNullOrBlank()) {
+                    storage.saveFcmToken(fcmToken)
                     viewModelScope.launch { runCatching { client.registerPush(fcmToken) } }
                 }
             }

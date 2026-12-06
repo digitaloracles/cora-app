@@ -88,6 +88,9 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        intent.getStringExtra("cora_test_fcm_token")?.takeIf { it.isNotBlank() }?.let {
+            viewModel.updateFcmToken(it)
+        }
         if (intent.getBooleanExtra("cora_demo", false)) {
             val tabName = intent.getStringExtra("cora_demo_tab")?.uppercase()
             val tab = runCatching { tabName?.let { CoraTab.valueOf(it) } }.getOrNull() ?: CoraTab.AGENTS

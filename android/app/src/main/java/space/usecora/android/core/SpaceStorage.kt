@@ -112,6 +112,13 @@ class SpaceStorage(context: Context) {
         metaPrefs.edit().putStringSet("dismissed_${keyFor(server)}", next).apply()
     }
 
+    fun saveFcmToken(token: String) {
+        if (token.isBlank()) return
+        secretPrefs.edit().putString("fcm_token", token.trim()).apply()
+    }
+
+    fun getFcmToken(): String? = secretPrefs.getString("fcm_token", null)?.takeIf { it.isNotBlank() }
+
     fun consumeVersionUpgrade(currentVersion: String): Boolean {
         val prev = metaPrefs.getString("last_version", null)
         if (prev == currentVersion) return false

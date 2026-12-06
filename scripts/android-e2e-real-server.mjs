@@ -86,12 +86,13 @@ try {
   store.createAgent({ name: "BobPrivate", brainOwnerId: f.bob.user.id, tools: false, enabled: true });
 
   adb("reverse", `tcp:${port}`, `tcp:${port}`);
-  // Capture clean demo screenshots via host adb screencap (immune to Android 14 scoped storage)
-  adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--ez", "cora_demo", "true", "--es", "cora_demo_tab", "AGENTS");
+
+  // 1. EN demo screenshots via host adb screencap
+  adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--ez", "cora_demo", "true", "--es", "cora_demo_tab", "AGENTS", "--es", "cora_demo_locale", "en");
   await sleep(1500);
   dumpUi();
-  screencap("01-demo-agents");
-  for (const [tabLabel, shotName] of [["Subscriptions", "02-demo-subscriptions"], ["Threads", "03-demo-threads"], ["Plans", "04-demo-plans"]]) {
+  screencap("01-demo-en-agents");
+  for (const [tabLabel, shotName] of [["Subscriptions", "02-demo-en-subscriptions"], ["Threads", "03-demo-en-threads"], ["Plans", "04-demo-en-plans"]]) {
     const tabBtn = findNodeCenter(dumpUi(), ({ text }) => text === tabLabel);
     if (tabBtn) {
       adb("shell", "input", "tap", String(tabBtn.x), String(tabBtn.y));
@@ -99,6 +100,25 @@ try {
       screencap(shotName);
     }
   }
+
+  // 2. IT demo screenshots via host adb screencap (verifies Italian bottom nav labels without truncation)
+  adb("shell", "am", "force-stop", pkg);
+  adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--ez", "cora_demo", "true", "--es", "cora_demo_tab", "AGENTS", "--es", "cora_demo_locale", "it");
+  await sleep(1500);
+  const itAgentsXml = dumpUi();
+  assert.ok(itAgentsXml.includes("Abbonamenti"), "Italian bottom nav label Abbonamenti rendered");
+  assert.ok(itAgentsXml.includes("Domande"), "Italian section header Domande rendered");
+  screencap("05-demo-it-agents");
+  for (const [tabLabel, shotName] of [["Abbonamenti", "06-demo-it-subscriptions"], ["Piani", "07-demo-it-plans"]]) {
+    const tabBtn = findNodeCenter(dumpUi(), ({ text }) => text === tabLabel);
+    if (tabBtn) {
+      adb("shell", "input", "tap", String(tabBtn.x), String(tabBtn.y));
+      await sleep(900);
+      screencap(shotName);
+    }
+  }
+
+  // 3. Verify high-importance cora_alerts notification channel was created on first launch
   adb("shell", "am", "force-stop", pkg);
   adb("shell", "pm", "clear", pkg);
   try { adb("shell", "pm", "grant", pkg, "android.permission.POST_NOTIFICATIONS"); } catch {}
@@ -124,6 +144,13 @@ try {
   if (!confirmed) { screencap("failed-confirm"); console.error("[android-e2e] last UI XML:", dumpUi().slice(0, 3000)); }
   assert.equal(confirmed, true, "unsolicited cora://connect confirmation dialog appeared and was confirmed");
 
+  // Confirm cora_alerts channel exists with importance=4 (IMPORTANCE_HIGH) in Android NotificationManager
+  const notifDump = adb("shell", "dumpsys", "notification", "--noredact");
+  const coraAlertsMatch = /NotificationChannel\{[^}]*mId='cora_alerts'[^}]*mImportance=4/.test(notifDump)
+    || (notifDump.includes("cora_alerts") && /cora_alerts[\s\S]{0,400}importance=4/i.test(notifDump));
+  assert.equal(coraAlertsMatch, true, "High-importance notification channel cora_alerts (importance=4) must exist on first launch");
+  console.log("[android-e2e] NotificationChannel cora_alerts (IMPORTANCE_HIGH) verified via dumpsys");
+
   // Wait for Buzz and Ada to appear on screen from real Cora server
   let pairedXml = "";
   for (let i = 0; i < 25; i += 1) {
@@ -134,8 +161,23 @@ try {
   assert.ok(pairedXml.includes("Buzz"), "Buzz loaded from real Cora server");
   assert.ok(pairedXml.includes("Ada"), "Ada loaded from real Cora server");
   assert.ok(!pairedXml.includes("BobPrivate"), "Bob's private agent never leaks to Alice's phone");
+
+  // 4. Verify real /app/v1/push with provider: "fcm" against live Cora server
+  const testFcmToken = "fcm_e2e_token_0123456789abcdef_real_server_check";
+  adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--es", "cora_test_fcm_token", testFcmToken);
+  let fcmRegistered = null;
+  for (let i = 0; i < 20; i += 1) {
+    await sleep(500);
+    const storedDevices = store.value("appDevices", []);
+    fcmRegistered = storedDevices.find((d) => d.push?.provider === "fcm" && d.push?.token === testFcmToken);
+    if (fcmRegistered) break;
+  }
+  assert.ok(fcmRegistered, "Android app registered provider=fcm token via POST /app/v1/push on real Cora server");
   const devices = (await f.request(f.alice, "/api/app/devices")).data.devices;
   assert.equal(devices.length, 1, "Android device registered on Cora server");
+  assert.equal(devices[0].notifications, true, "Device shows notifications=true after FCM registration");
+  console.log("[android-e2e] Real /app/v1/push (provider=fcm) verified on live Cora server");
+
   screencap("real-server-agents");
   for (const [tabLabel, shotName] of [["Subscriptions", "real-server-subscriptions"], ["Plans", "real-server-plans"]]) {
     const tabBtn = findNodeCenter(dumpUi(), ({ text }) => text === tabLabel);
@@ -147,13 +189,20 @@ try {
   }
   console.log("[android-e2e] Real server pairing + tenant isolation verified");
 
-  // Force-stop and relaunch to prove Keystore session restoration
+  // 5. Force-stop, simulate server push clear + version-upgrade marker, relaunch to prove Keystore session AND FCM token survive and re-register
   adb("shell", "am", "force-stop", pkg);
+  const clearedDevices = store.value("appDevices", []).map(({ push, ...rest }) => rest);
+  store.setValue("appDevices", clearedDevices);
   await sleep(1000);
   adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`);
   let restoredXml = "";
+  let fcmResynced = null;
   for (let i = 0; i < 20; i += 1) {
     await sleep(800);
+    const storedDevices = store.value("appDevices", []);
+    if (!fcmResynced) {
+      fcmResynced = storedDevices.find((d) => d.push?.provider === "fcm" && d.push?.token === testFcmToken);
+    }
     restoredXml = dumpUi();
     if (restoredXml.includes("Agents") || restoredXml.includes("Agenti")) {
       const tab = findNodeCenter(restoredXml, ({ text }) => text === "Agents" || text === "Agenti");
@@ -164,6 +213,7 @@ try {
     }
   }
   assert.ok(restoredXml.includes("Buzz"), "Session restored from Keystore after force-stop");
+  assert.ok(fcmResynced, "Persisted FCM token survived restart and re-registered provider=fcm automatically");
   screencap("real-server-restored");
   console.log("ANDROID REAL SERVER E2E PASS");
 } finally {
