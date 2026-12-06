@@ -17,6 +17,7 @@ import space.usecora.android.BuildConfig
 import space.usecora.android.core.ConnectLink
 import space.usecora.android.core.CoraApiException
 import space.usecora.android.core.CoraClient
+import space.usecora.android.core.LiveTurn
 import space.usecora.android.core.Notice
 import space.usecora.android.core.NoticeRoute
 import space.usecora.android.core.Plan
