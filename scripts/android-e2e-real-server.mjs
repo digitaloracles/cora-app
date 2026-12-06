@@ -94,6 +94,10 @@ try {
 
   adb("reverse", `tcp:${port}`, `tcp:${port}`);
 
+  // Ensure debug APK is installed (without -g) before demo captures
+  assert.ok(existsSync(debugApk), `debug APK must exist at ${debugApk}`);
+  adb("install", "-r", debugApk);
+
   // 1. EN demo screenshots via host adb screencap
   adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--ez", "cora_demo", "true", "--es", "cora_demo_tab", "AGENTS", "--es", "cora_demo_locale", "en");
   await sleep(1500);
@@ -111,8 +115,12 @@ try {
   // 2. IT demo screenshots via host adb screencap (verifies Italian bottom nav labels without truncation)
   adb("shell", "am", "force-stop", pkg);
   adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--ez", "cora_demo", "true", "--es", "cora_demo_tab", "AGENTS", "--es", "cora_demo_locale", "it");
-  await sleep(1500);
-  const itAgentsXml = dumpUi();
+  let itAgentsXml = "";
+  for (let i = 0; i < 15; i += 1) {
+    await sleep(600);
+    itAgentsXml = dumpUi();
+    if (itAgentsXml.includes("Abbonamenti")) break;
+  }
   assert.ok(itAgentsXml.includes("Abbonamenti"), "Italian bottom nav label Abbonamenti rendered");
   assert.ok(itAgentsXml.includes("Domande"), "Italian section header Domande rendered");
   screencap("05-demo-it-agents");
