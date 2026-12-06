@@ -98,3 +98,10 @@ English with Italian localization. Sentence case, short, no exclamation marks. C
 
 - **A new version of the app loads fresh panels.** On its first launch after an update the app empties every space's panel caches and service workers before any panel loads; the panel session cookie and the panel's local settings stay, so nobody signs in again.
 - **A new build of the space loads by itself.** The panel compares its build with the one the server reports and reloads when the page comes back to the front; inside the app that happens when the app returns from the background.
+
+## Linux and Windows desktop (`desktop/`)
+
+Follows the exact same palette, typography scale, spacing, radii, and component hierarchy as macOS (`desktop/src/renderer/styles.css`):
+- System UI stack (`-apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif`) with `font-variant-numeric: tabular-nums`; monospace reserved for tool names, arguments, results, and `cora://` links.
+- Automatic light/dark semantic variables via `prefers-color-scheme`, identical quota threshold colors (`#22c55e`, `#f59e0b`, `#ef4444`), step tints, 5 px pill bars, 2 px agent-color working rings, 45% dimmed disabled agents, and `#F2A93B` amber heatmap.
+- 44 px window top bar (space selector, Panel / Live / Plans / Local space tabs, update chip, side browser toggle), 360 px tray popover, and split-pane Side Browser with isolated-world Eärendil spring cursor in the active agent's color.
