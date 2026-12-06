@@ -626,3 +626,25 @@ import Testing
         #expect(release.tag == "v0.3.6")
     }
 }
+
+@Suite struct CompatibilityTests {
+    @Test func readsTheServerFromTheSnapshot() throws {
+        let json = #"{"version":1,"space":{"name":"notseb","origin":"https://notseb.usecora.space"},"user":{"id":"u","name":"Seb","email":"","role":"owner"},"server":{"version":"0.6.0","build":"0123456789abcdef","minAppVersion":"0.3.7"}}"#
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+        #expect(snapshot.server == ServerInfo(version: "0.6.0", build: "0123456789abcdef", minAppVersion: "0.3.7"))
+        let old = #"{"version":1,"space":{"name":"notseb","origin":"https://notseb.usecora.space"},"user":{"id":"u","name":"Seb","email":"","role":"owner"}}"#
+        #expect(try JSONDecoder().decode(Snapshot.self, from: Data(old.utf8)).server == nil, "a space before the handshake")
+    }
+
+    @Test func asksForTheRightUpdate() {
+        let server = ServerInfo(version: "0.6.0", build: "b", minAppVersion: "0.3.8")
+        #expect(Compatibility.check(app: "0.3.7", server: server) == .updateApp(minimum: "0.3.8"))
+        #expect(Compatibility.check(app: "0.3.8", server: server) == .compatible)
+        #expect(Compatibility.check(app: "0.4.0", server: server) == .compatible)
+        #expect(Compatibility.check(app: "0.3.8", server: server, minimumServer: "0.7") == .updateSpace(current: "0.6.0", minimum: "0.7"))
+        #expect(Compatibility.check(app: "0.3.7", server: server, minimumServer: "0.7") == .updateApp(minimum: "0.3.8"), "the app first: an update of the space would not help")
+        #expect(Compatibility.check(app: "0.1.0", server: nil) == .compatible, "a space before the handshake asks nothing")
+        #expect(Compatibility.check(app: "", server: server) == .compatible, "a build without a version asks nothing")
+        #expect(Compatibility.check(app: "0.3.8", server: ServerInfo(version: "", minAppVersion: "")) == .compatible, "unreadable versions ask nothing")
+    }
+}

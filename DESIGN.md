@@ -92,6 +92,12 @@ English with Italian localization. Sentence case, short, no exclamation marks. C
 - **Thread and plan details**: each running turn in its own section (in a thread before the finished turns, in a plan after the checklist) headed by the live dot, «<agent> sta lavorando» and the elapsed time, steps newest first as they arrive; the finished turns follow and are read again whenever a turn starts or ends.
 
 - **iPhone Space tab**: the selected space’s panel fills the first tab. Only its own navigation appears at the bottom. A compact header switches spaces, opens Spaces management, and returns to the app tabs using the trailing close button.
+- **Compatibility banner** (`CompatibilityBanner`): above the tabs of the space on screen, only while the app and that space do not fit (from the snapshot's `server`: its version and the oldest app it accepts). Same card as the macOS update banner: accent at 10% with a 1 pt accent-25% border, radius 10, padding 12, 12 from the sides. `arrow.down.circle.fill` with «Aggiorna l’app Cora» and the version needed when the app is too old (**Apri TestFlight** on TestFlight installs); `arrow.triangle.2.circlepath.circle.fill` with «Aggiorna lo spazio» when the space is too old: the owner gets **Apri il pannello**, everyone else is told to ask the owner. Title subheadline semibold, detail caption secondary.
+
+## iOS: updates
+
+- **A new version of the app loads fresh panels.** On its first launch after an update the app empties every space's panel caches and service workers before any panel loads; the panel session cookie and the panel's local settings stay, so nobody signs in again.
+- **A new build of the space loads by itself.** The panel compares its build with the one the server reports and reloads when the page comes back to the front; inside the app that happens when the app returns from the background.
 
 ## Linux and Windows desktop (`desktop/`)
 

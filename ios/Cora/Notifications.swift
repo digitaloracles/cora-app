@@ -11,10 +11,19 @@ final class Notices: NSObject, ObservableObject, UNUserNotificationCenterDelegat
 
     @Published private(set) var token: String?
     @Published var notice: Notice?
-    /// Development builds are signed for the APNs sandbox.
-    let environment = "sandbox"
+    /// The APNs environment this build is signed for (`aps-environment`), as the space must send to it:
+    /// TestFlight and App Store builds are production, development builds the sandbox.
+    let environment = Notices.pushEnvironment(Bundle.main.object(forInfoDictionaryKey: "CoraPushEnvironment") as? String)
+
+    nonisolated static func pushEnvironment(_ entitlement: String?) -> String {
+        entitlement == "production" ? "production" : "sandbox"
+    }
 
     func ask() {
+        #if DEBUG
+        // The update checks run without anyone to answer the permission alert, which would keep the scene inactive.
+        if ProcessInfo.processInfo.environment["CORA_TEST_NO_NOTIFICATIONS"] == "1" { return }
+        #endif
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             guard granted else { return }
@@ -63,6 +72,7 @@ final class Notices: NSObject, ObservableObject, UNUserNotificationCenterDelegat
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = Notices.shared
+        PanelSession.prepareAfterUpdate()
         return true
     }
 
