@@ -17,7 +17,7 @@ if (!coraCheckout) {
 }
 
 mkdirSync(outDir, { recursive: true });
-const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", timeout: 45000 }).trim();
+const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", timeout: 45000, maxBuffer: 25 * 1024 * 1024 }).trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function dumpUi() {
@@ -62,7 +62,7 @@ function findNodeCenter(xml, predicate) {
 }
 
 function screencap(name) {
-  const buf = execFileSync("adb", ["exec-out", "screencap", "-p"], { timeout: 20000 });
+  const buf = execFileSync("adb", ["exec-out", "screencap", "-p"], { timeout: 20000, maxBuffer: 25 * 1024 * 1024 });
   writeFileSync(join(outDir, `${name}.png`), buf);
 }
 
