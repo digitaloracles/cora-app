@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cora</string>
+    <string name="tab_space">Space</string>
+    <string name="tab_agents">Agents</string>
+    <string name="tab_subscriptions">Subscriptions</string>
+    <string name="tab_threads">Threads</string>
+    <string name="tab_plans">Plans</string>
+    <string name="spaces">Spaces</string>
+    <string name="add_space">Add a space</string>
+    <string name="connect_space_title">Connect a Cora space</string>
+    <string name="connect_space_subtitle">Sign in to the panel of your space and authorize this phone: you will see your agents, their quotas and what they are doing now.</string>
+    <string name="space_address">Space address</string>
+    <string name="connect">Connect</string>
+    <string name="connecting">Connecting…</string>
+    <string name="cancel">Cancel</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="refresh">Refresh</string>
+    <string name="questions">Questions</string>
+    <string name="dismiss">Dismiss</string>
+    <string name="active_plans">Active plans</string>
+    <string name="plan_history">History</string>
+    <string name="close_plan">Close plan</string>
+    <string name="close_plan_confirm_title">Close this plan?</string>
+    <string name="close_plan_confirm_body">Unfinished steps stay visible in history.</string>
+    <string name="unrequested_title">Connect this phone to %1$s?</string>
+    <string name="unrequested_body">You can follow work, answer questions and close plans you manage.</string>
+    <string name="working">Working</string>
+    <string name="listening">Listening</string>
+    <string name="idle">Idle</string>
+    <string name="off">Off</string>
+    <string name="left">%1$d%% left</string>
+    <string name="no_agents">No agents in this space for your account.</string>
+    <string name="no_subscriptions">No subscriptions in this space.</string>
+    <string name="no_threads">No threads yet.</string>
+    <string name="no_plans">No active plans right now.</string>
+    <string name="blocked">Blocked</string>
+    <string name="revoked">This device was revoked from the space. Sign in again to reconnect.</string>
+    <string name="notification_channel_name">Cora alerts</string>
+    <string name="notification_channel_desc">Agent questions, blocked plans, and quota alerts</string>
+</resources>

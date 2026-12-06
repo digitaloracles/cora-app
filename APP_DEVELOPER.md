@@ -32,3 +32,12 @@ Updates read the latest release, so every release must be a `v*` tag whose versi
 
 Secrets: `CORA_APP_DEVELOPER_ID_P12` (base64 PKCS#12 with the certificate, its private key and the Developer ID G2 intermediate) and `CORA_APP_DEVELOPER_ID_P12_PASSWORD`, also stored under the same names in hush on the Mac Pro. Notarization uses the team App Store Connect key in `ASC_KEY_P8`, `ASC_KEY_ID` and `ASC_ISSUER_ID`. A Developer ID certificate can only be created by the Account Holder on developer.apple.com: the API key cannot create it. `CORA_APP_SIGNING_P12` (the self-signed Cora certificate) is no longer used by CI.
 
+
+## Android (`android/`, `space.usecora.android`)
+
+- Build & test locally (JDK 17 + Gradle 8.11.1 + Android SDK 35) or via `.github/workflows/android.yml`:
+  - Unit tests: `cd android && gradle testDebugUnitTest`
+  - Instrumented UI tests (KVM emulator): `cd android && gradle connectedDebugAndroidTest`
+  - Real-server E2E on emulator: `node scripts/android-e2e-real-server.mjs <cora-checkout> <out-dir>` (bridges loopback Cora server with `adb reverse`, pairs via `cora://connect`, verifies tenant isolation and Keystore session restoration across `am force-stop`).
+- Release signing reads `CORA_ANDROID_KEYSTORE_PATH`, `CORA_ANDROID_KEYSTORE_PASSWORD`, `CORA_ANDROID_KEY_ALIAS`, and `CORA_ANDROID_KEY_PASSWORD` when configured in CI secrets; Firebase messaging activates automatically when `android/app/google-services.json` is supplied at build time.
+- Distribution targets signed APK on GitHub Releases and AAB on Google Play Internal track (`space.usecora.android`), verified by installing from Google Play on the persistent test emulator before promotion.

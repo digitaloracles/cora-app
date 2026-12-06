@@ -37,3 +37,11 @@ Native macOS app (Swift 6 toolchain, Swift 5 language mode, AppKit + SwiftUI, Sw
 - The server's `PATH` must include the person's login shell `PATH` (`LocalSpaceController.loginPath`), or installed CLIs show as not installed.
 - Updates come only from this repository's latest `v*` release: the app installs a `Cora.zip` only when it is `space.usecora.app` of the announced version and satisfies `AppUpdates.requirement` (team 89J2AG5K92). Never weaken that check, and keep the version in `Info.plist` growing with every tag. Every release, macOS and iOS, follows [`RELEASING.md`](RELEASING.md).
 - Docs and code in English; UI copy English with an Italian localization in `Resources/it.lproj`.
+
+## Android companion app (`android/`)
+
+Native Kotlin + Jetpack Compose + Material 3 companion app (`space.usecora.android`) at iOS parity:
+- `android/app/src/main/java/space/usecora/android/core/`: lenient JSON models (`Models.kt`), `cora://connect` pairing + PKCE `panelVerifier` cookie exchange (`Pairing.kt`), FCM deep-link routing (`NoticeRoute.kt`), OkHttp + SSE + FCM push registration client (`CoraClient.kt`), Keystore-backed `EncryptedSharedPreferences` (`SpaceStorage.kt`).
+- `push/CoraMessagingService.kt` + `CoraApplication.kt`: creates the high-importance `cora_alerts` notification channel on launch, registers FCM tokens on `/app/v1/push` (`provider: "fcm"`), and routes cold-start notification taps to the target space/plan/thread/agent.
+- `ui/`: 5-tab Compose UI (`Space` WebView with session cookie restoration and version-upgrade cache clearing, `Agents` + Owner Questions, `Subscriptions`, `Threads`, `Plans` with Close Plan confirmation dialog).
+- CI (`.github/workflows/android.yml`): JVM unit tests reusing `Tests/CoraKitTests/Fixtures/snapshot.json`, KVM Android API 34 emulator running `connectedDebugAndroidTest` (screenshots + cold-start notice deep link) and `scripts/android-e2e-real-server.mjs` against a real `digitaloracles/cora` server via `adb reverse`, plus APK & AAB packaging.
