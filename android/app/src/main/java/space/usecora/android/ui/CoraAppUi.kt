@@ -43,12 +43,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -56,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -118,6 +121,10 @@ fun CoraRootScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surface,
+                ),
                 title = {
                     val label = currentSpace?.stored?.spaceName ?: stringResource(R.string.app_name)
                     Row(
@@ -150,42 +157,60 @@ fun CoraRootScreen(
         },
         bottomBar = {
             if (currentSpace != null && !showAddSpace) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = ui.selectedTab == CoraTab.SPACE,
-                        onClick = { viewModel.selectTab(CoraTab.SPACE) },
-                        icon = { Icon(Icons.Rounded.Public, contentDescription = null) },
-                        label = { Text(stringResource(R.string.tab_space), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("tab_space"),
-                    )
-                    NavigationBarItem(
-                        selected = ui.selectedTab == CoraTab.AGENTS,
-                        onClick = { viewModel.selectTab(CoraTab.AGENTS) },
-                        icon = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
-                        label = { Text(stringResource(R.string.tab_agents), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("tab_agents"),
-                    )
-                    NavigationBarItem(
-                        selected = ui.selectedTab == CoraTab.SUBSCRIPTIONS,
-                        onClick = { viewModel.selectTab(CoraTab.SUBSCRIPTIONS) },
-                        icon = { Icon(Icons.Rounded.CreditCard, contentDescription = null) },
-                        label = { Text(stringResource(R.string.tab_subscriptions), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("tab_subscriptions"),
-                    )
-                    NavigationBarItem(
-                        selected = ui.selectedTab == CoraTab.THREADS,
-                        onClick = { viewModel.selectTab(CoraTab.THREADS) },
-                        icon = { Icon(Icons.Rounded.Forum, contentDescription = null) },
-                        label = { Text(stringResource(R.string.tab_threads), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("tab_threads"),
-                    )
-                    NavigationBarItem(
-                        selected = ui.selectedTab == CoraTab.PLANS,
-                        onClick = { viewModel.selectTab(CoraTab.PLANS) },
-                        icon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
-                        label = { Text(stringResource(R.string.tab_plans), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("tab_plans"),
-                    )
+                val navItemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp,
+                    ) {
+                        NavigationBarItem(
+                            selected = ui.selectedTab == CoraTab.SPACE,
+                            onClick = { viewModel.selectTab(CoraTab.SPACE) },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.Public, contentDescription = null) },
+                            label = { NavLabel(R.string.tab_space) },
+                            modifier = Modifier.testTag("tab_space"),
+                        )
+                        NavigationBarItem(
+                            selected = ui.selectedTab == CoraTab.AGENTS,
+                            onClick = { viewModel.selectTab(CoraTab.AGENTS) },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
+                            label = { NavLabel(R.string.tab_agents) },
+                            modifier = Modifier.testTag("tab_agents"),
+                        )
+                        NavigationBarItem(
+                            selected = ui.selectedTab == CoraTab.SUBSCRIPTIONS,
+                            onClick = { viewModel.selectTab(CoraTab.SUBSCRIPTIONS) },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.CreditCard, contentDescription = null) },
+                            label = { NavLabel(R.string.tab_subscriptions) },
+                            modifier = Modifier.testTag("tab_subscriptions"),
+                        )
+                        NavigationBarItem(
+                            selected = ui.selectedTab == CoraTab.THREADS,
+                            onClick = { viewModel.selectTab(CoraTab.THREADS) },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.Forum, contentDescription = null) },
+                            label = { NavLabel(R.string.tab_threads) },
+                            modifier = Modifier.testTag("tab_threads"),
+                        )
+                        NavigationBarItem(
+                            selected = ui.selectedTab == CoraTab.PLANS,
+                            onClick = { viewModel.selectTab(CoraTab.PLANS) },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
+                            label = { NavLabel(R.string.tab_plans) },
+                            modifier = Modifier.testTag("tab_plans"),
+                        )
+                    }
                 }
             }
         },
@@ -845,4 +870,16 @@ private fun PlanCard(plan: Plan, canClose: Boolean, highlighted: Boolean, onClos
             }
         }
     }
+}
+
+@Composable
+private fun NavLabel(resId: Int) {
+    Text(
+        text = stringResource(resId),
+        fontSize = 10.sp,
+        letterSpacing = (-0.2).sp,
+        softWrap = false,
+        maxLines = 1,
+        overflow = TextOverflow.Clip,
+    )
 }
