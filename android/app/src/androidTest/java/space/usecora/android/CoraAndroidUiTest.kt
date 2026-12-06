@@ -11,12 +11,13 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.UiDevice
+import android.graphics.Bitmap
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.FileOutputStream
 
 @RunWith(AndroidJUnit4::class)
 class CoraAndroidUiTest {
@@ -25,12 +26,15 @@ class CoraAndroidUiTest {
     val composeRule = createEmptyComposeRule()
 
     private fun saveScreenshot(name: String) {
-        val baseDir = InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null) ?: File("/sdcard/Download")
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val baseDir = inst.targetContext.getExternalFilesDir(null) ?: return
         val dir = File(baseDir, "cora-shots")
         dir.mkdirs()
-        val target = File(dir, "$name.png")
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        device.takeScreenshot(target)
+        val bitmap = inst.uiAutomation.takeScreenshot() ?: return
+        FileOutputStream(File(dir, "$name.png")).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        bitmap.recycle()
     }
 
     @Test

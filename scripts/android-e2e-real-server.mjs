@@ -68,7 +68,9 @@ try {
     windows: [{ id: "five_hour", kind: "session", group: "", usedPercent: 30, resetsAt: new Date(Date.now() + 3600000).toISOString(), minutes: null }],
     balances: [],
   });
-  store.createAgent({ name: "Buzz", brainOwnerId: f.alice.user.id, tools: false, enabled: true, model: "claude/claude-opus-5-5", subscriptionId: sub.id, color: "#f2a93b" });
+  const buzz = store.createAgent({ name: "Buzz", brainOwnerId: f.alice.user.id, tools: false, enabled: true, model: "claude/claude-opus-5-5", subscriptionId: sub.id, color: "#f2a93b" });
+  const p = store.plans.create("800000000000000245", buzz.id, { name: "Android real-server E2E", items: ["Pair over cora://", "Verify Keystore session"] });
+  store.plans.change("800000000000000245", buzz.id, "advance", { ...p, step: 1 });
   store.createAgent({ name: "Ada", brainOwnerId: f.alice.user.id, tools: false, enabled: true, model: "claude/claude-opus-5-5", subscriptionId: sub.id, color: "#4f9cf7" });
   store.createAgent({ name: "BobPrivate", brainOwnerId: f.bob.user.id, tools: false, enabled: true });
 
@@ -79,7 +81,8 @@ try {
 
   const pairing = await f.request(f.alice, "/api/app/pairings", { method: "POST", body: {} });
   assert.equal(pairing.status, 201);
-  adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", pairing.data.link);
+  const quotedLink = `'${pairing.data.link.replace(/'/g, "'\\''")}'`;
+  adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", quotedLink);
 
   // Confirm unsolicited pairing dialog
   let confirmed = false;
@@ -93,6 +96,7 @@ try {
       break;
     }
   }
+  if (!confirmed) { screencap("failed-confirm"); console.error("[android-e2e] last UI XML:", dumpUi().slice(0, 3000)); }
   assert.equal(confirmed, true, "unsolicited cora://connect confirmation dialog appeared and was confirmed");
 
   // Wait for Buzz and Ada to appear on screen from real Cora server
@@ -107,7 +111,15 @@ try {
   assert.ok(!pairedXml.includes("BobPrivate"), "Bob's private agent never leaks to Alice's phone");
   const devices = (await f.request(f.alice, "/api/app/devices")).data.devices;
   assert.equal(devices.length, 1, "Android device registered on Cora server");
-  screencap("real-server-paired");
+  screencap("real-server-agents");
+  for (const [tabLabel, shotName] of [["Subscriptions", "real-server-subscriptions"], ["Plans", "real-server-plans"]]) {
+    const tabBtn = findNodeCenter(dumpUi(), ({ text }) => text === tabLabel);
+    if (tabBtn) {
+      adb("shell", "input", "tap", String(tabBtn.x), String(tabBtn.y));
+      await sleep(900);
+      screencap(shotName);
+    }
+  }
   console.log("[android-e2e] Real server pairing + tenant isolation verified");
 
   // Force-stop and relaunch to prove Keystore session restoration
