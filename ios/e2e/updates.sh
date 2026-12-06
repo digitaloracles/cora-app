@@ -40,8 +40,8 @@ xcrun simctl uninstall "$DEVICE" "$APP_ID" 2>/dev/null || true
 CORA_MIN_APP_VERSION=0.3.7 CORA_RAISED_MIN_APP=0.3.9 node ios/e2e/space.mjs "$CORA" "$OUT/space" > "$OUT/space.out" 2>&1 &
 SPACE=$!
 trap 'kill -TERM $SPACE 2>/dev/null; git -C "$CORA" checkout -- web/app.js 2>/dev/null' EXIT
-for _ in $(seq 1 90); do [ -s "$OUT/space/verifier.txt" ] && break; sleep 1; done
-[ -s "$OUT/space/verifier.txt" ] || { cat "$OUT/space.out"; exit 1; }
+for _ in $(seq 1 90); do [ -s "$OUT/space/ready.txt" ] && break; sleep 1; done
+[ -s "$OUT/space/ready.txt" ] || { cat "$OUT/space.out"; exit 1; }
 build_of() { grep -o "MARK $1.*build [0-9a-f]*" "$LOG" | tail -1 | grep -o '[0-9a-f]*$'; }
 FIRST=$(build_of "space ready")
 LANG_ARGS=(-AppleLanguages "(it)" -AppleLocale it_IT)
@@ -50,6 +50,12 @@ export SIMCTL_CHILD_CORA_TEST_NO_NOTIFICATIONS=1
 
 mark 1 "pair, the panel opens with its session"
 xcrun simctl install "$DEVICE" "$OLD"
+# A first launch on a freshly booted simulator can take minutes: warm the app up before making the two-minute pairing code.
+xcrun simctl launch "$DEVICE" "$APP_ID" "${LANG_ARGS[@]}" >/dev/null; sleep 5
+xcrun simctl terminate "$DEVICE" "$APP_ID"; sleep 1
+kill -HUP $SPACE
+for _ in $(seq 1 30); do [ -s "$OUT/space/verifier.txt" ] && break; sleep 1; done
+[ -s "$OUT/space/verifier.txt" ] || { note "FAIL the space made no pairing link"; cat "$OUT/space.out"; exit 1; }
 SIMCTL_CHILD_CORA_TEST_CONNECT="$(cat "$OUT/space/link.txt")" SIMCTL_CHILD_CORA_TEST_PANEL_VERIFIER="$(cat "$OUT/space/verifier.txt")" \
   xcrun simctl launch "$DEVICE" "$APP_ID" "${LANG_ARGS[@]}" | tee -a "$OUT/checks.txt"
 sleep 20; shot 1-paired-panel
