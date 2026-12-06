@@ -73,6 +73,8 @@ public struct Snapshot: Decodable, Sendable {
     public var plans: PlanBoard?
     /// Questions agents asked with answers to choose from, newest first; empty from servers that do not list them yet.
     public var requests: [ChoiceRequest]
+    /// The space's version, panel build and oldest supported app; nil from spaces released before the handshake.
+    public var server: ServerInfo?
 
     public struct Space: Decodable, Sendable, Hashable {
         public var name: String
@@ -88,7 +90,7 @@ public struct Snapshot: Decodable, Sendable {
         public init(id: String, name: String, email: String, role: String) { self.id = id; self.name = name; self.email = email; self.role = role }
     }
 
-    enum CodingKeys: String, CodingKey { case version, generatedAt, timezone, space, user, accounts, agents, plans, requests }
+    enum CodingKeys: String, CodingKey { case version, generatedAt, timezone, space, user, accounts, agents, plans, requests, server }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -101,10 +103,11 @@ public struct Snapshot: Decodable, Sendable {
         agents = c.list(.agents)
         plans = try? c.decodeIfPresent(PlanBoard.self, forKey: .plans)
         requests = c.list(.requests)
+        server = try? c.decodeIfPresent(ServerInfo.self, forKey: .server)
     }
 
-    public init(version: Int = 1, generatedAt: Date? = Date(), timezone: String = "Europe/Rome", space: Space, user: User, accounts: [Account], agents: [Agent], plans: PlanBoard? = nil, requests: [ChoiceRequest] = []) {
-        self.version = version; self.generatedAt = generatedAt; self.timezone = timezone; self.space = space; self.user = user; self.accounts = accounts; self.agents = agents; self.plans = plans; self.requests = requests
+    public init(version: Int = 1, generatedAt: Date? = Date(), timezone: String = "Europe/Rome", space: Space, user: User, accounts: [Account], agents: [Agent], plans: PlanBoard? = nil, requests: [ChoiceRequest] = [], server: ServerInfo? = nil) {
+        self.version = version; self.generatedAt = generatedAt; self.timezone = timezone; self.space = space; self.user = user; self.accounts = accounts; self.agents = agents; self.plans = plans; self.requests = requests; self.server = server
     }
 
     /// The open plans of one agent.

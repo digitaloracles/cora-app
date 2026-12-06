@@ -5,6 +5,11 @@ build/
 DerivedData/
 .DS_Store
 
+# Desktop (Electron Linux/Windows)
+desktop/node_modules/
+desktop/dist/
+desktop/server-bundle/
+
 # Android
 android/.gradle/
 android/build/

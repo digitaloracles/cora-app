@@ -28,13 +28,21 @@ Spaces created by the macOS app run the Cora server bundled in the app, and upda
 ## Updates on the device
 
 - **macOS**: the app offers the latest `v*` release of this repository and installs it only when it is `space.usecora.app` of the announced version, signed by team 89J2AG5K92 (see the README's *Updates* section). Never weaken that check.
-- **iOS**: updates arrive through TestFlight and the App Store (NOT-167). NOT-168 makes them need no manual step: on the first launch of a new version the app clears the panel web view caches (keeping the session), runs its storage migrations and records the version, and when a space's server changes build the panel loads the new build on resume. Today only development builds exist and nothing is cleared on update.
+- **iOS**: updates arrive through TestFlight and the App Store (NOT-167). NOT-168 makes them need no manual step: on the first launch of a new version the app clears the panel web view caches (keeping the session), runs its storage migrations and records the version, and when a space's server changes build the panel loads the new build on resume. The app sends its version (`X-Cora-App-Version`) and reads the space's `server` block from the snapshot (version, panel build, oldest supported app): it shows «Update the Cora app» when it is older than the space accepts and «Update the space» when the space is older than `Compatibility.minimumServer`. `ios/e2e/updates.sh` (job `updates` of the iOS workflow) proves both update paths on the simulator against a real space. Until the TestFlight pipeline uploads (NOT-167), only development builds exist.
 - **Compatibility** (NOT-168): the app sends its version to the server, which answers with the minimum app version it supports. A too-old app asks to be updated; a too-old server is reported to the space owner, who updates it from Settings (NOT-169).
 
 ## Rolling back
 
 - **macOS**: previous releases stay on the Releases page. A broken release is replaced by a new patch release with a higher version, because the in-app update never installs an older one.
 - **iOS**: previous builds stay in TestFlight; a broken App Store version is replaced by a new build with a higher build number.
+
+## Linux and Windows desktop releases (`desktop/`)
+
+- Tagged `v*` releases trigger `.github/workflows/linux.yml` and `.github/workflows/windows.yml` alongside macOS `ci.yml`.
+- **Linux**: publishes `Cora-linux-x64.AppImage`, `Cora-linux-x64.deb`, and `SHA256SUMS-linux.txt` on the tag's GitHub Release.
+- **Windows**: publishes `Cora-windows-x64.exe` (NSIS) and `SHA256SUMS-windows.txt` on the tag's GitHub Release. Authenticode signing integrates into `windows.yml` once Azure Trusted Signing credentials are configured in repository secrets.
+- In-app update checks read the latest non-prerelease GitHub Release, reject downgrades, and verify SHA-256 digests against `SHA256SUMS`.
+
 ## Android (`space.usecora.android`)
 
 - **Version numbers**: `android/app/build.gradle.kts` sets `versionName` equal to the tag without `v` (`X.Y.Z`, shared with macOS and iOS) and a strictly increasing `versionCode` for every upload (never reused).

@@ -14,13 +14,14 @@ struct CoraApp: App {
             RootView(spaces: spaces)
                 .onOpenURL { spaces.handle($0) }
                 .onAppear { notices.scheduleDemoNotice() }
+                .task { await spaces.connectForTests() }
                 .onChange(of: notices.token) { _, token in if let token { spaces.registerPush(token, environment: notices.environment) } }
                 .onChange(of: spaces.stores.count) { _, count in
                     guard count > 0 && !Spaces.demo else { return }
                     notices.ask()
                     if let token = notices.token { spaces.registerPush(token, environment: notices.environment) }
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { _, phase in
                     switch phase {
                     case .active:
                         spaces.startAll()
@@ -88,6 +89,13 @@ struct SpaceTabs: View {
     @State private var planPath: [PlanRoute] = ProcessInfo.processInfo.environment["CORA_DEMO_PLAN"].map { [PlanRoute(id: $0)] } ?? []
 
     var body: some View {
+        VStack(spacing: 0) {
+            CompatibilityBanner(store: store, openSpace: { tab = .space })
+            tabs
+        }
+    }
+
+    private var tabs: some View {
         TabView(selection: $tab) {
             NavigationStack {
                 VStack(spacing: 0) {

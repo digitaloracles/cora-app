@@ -92,6 +92,21 @@ English with Italian localization. Sentence case, short, no exclamation marks. C
 - **Thread and plan details**: each running turn in its own section (in a thread before the finished turns, in a plan after the checklist) headed by the live dot, «<agent> sta lavorando» and the elapsed time, steps newest first as they arrive; the finished turns follow and are read again whenever a turn starts or ends.
 
 - **iPhone Space tab**: the selected space’s panel fills the first tab. Only its own navigation appears at the bottom. A compact header switches spaces, opens Spaces management, and returns to the app tabs using the trailing close button.
+
+- **Compatibility banner** (`CompatibilityBanner`): above the tabs of the space on screen, only while the app and that space do not fit (from the snapshot's `server`: its version and the oldest app it accepts). Same card as the macOS update banner: accent at 10% with a 1 pt accent-25% border, radius 10, padding 12, 12 from the sides. `arrow.down.circle.fill` with «Aggiorna l’app Cora» and the version needed when the app is too old (**Apri TestFlight** on TestFlight installs); `arrow.triangle.2.circlepath.circle.fill` with «Aggiorna lo spazio» when the space is too old: the owner gets **Apri il pannello**, everyone else is told to ask the owner. Title subheadline semibold, detail caption secondary.
+
+## iOS: updates
+
+- **A new version of the app loads fresh panels.** On its first launch after an update the app empties every space's panel caches and service workers before any panel loads; the panel session cookie and the panel's local settings stay, so nobody signs in again.
+- **A new build of the space loads by itself.** The panel compares its build with the one the server reports and reloads when the page comes back to the front; inside the app that happens when the app returns from the background.
+
+## Linux and Windows desktop (`desktop/`)
+
+Follows the exact same palette, typography scale, spacing, radii, and component hierarchy as macOS (`desktop/src/renderer/styles.css`):
+- System UI stack (`-apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif`) with `font-variant-numeric: tabular-nums`; monospace reserved for tool names, arguments, results, and `cora://` links.
+- Automatic light/dark semantic variables via `prefers-color-scheme`, identical quota threshold colors (`#22c55e`, `#f59e0b`, `#ef4444`), step tints, 5 px pill bars, 2 px agent-color working rings, 45% dimmed disabled agents, and `#F2A93B` amber heatmap.
+- 44 px window top bar (space selector, Panel / Live / Plans / Local space tabs, update chip, side browser toggle), 360 px tray popover, and split-pane Side Browser with isolated-world Eärendil spring cursor in the active agent's color.
+
 ## Android
 
 The native Android companion (`android/`, Kotlin + Jetpack Compose + Material 3, `space.usecora.android`) mirrors the iOS companion layout and uses the same visual tokens in light and dark mode:

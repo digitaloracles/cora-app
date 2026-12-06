@@ -38,6 +38,18 @@ Native macOS app (Swift 6 toolchain, Swift 5 language mode, AppKit + SwiftUI, Sw
 - Updates come only from this repository's latest `v*` release: the app installs a `Cora.zip` only when it is `space.usecora.app` of the announced version and satisfies `AppUpdates.requirement` (team 89J2AG5K92). Never weaken that check, and keep the version in `Info.plist` growing with every tag. Every release, macOS and iOS, follows [`RELEASING.md`](RELEASING.md).
 - Docs and code in English; UI copy English with an Italian localization in `Resources/it.lproj`.
 
+## Linux and Windows desktop app (`desktop/`)
+
+Electron desktop app (`desktop/`) sharing the same API contract, design tokens, and `app_browser` behavior as macOS:
+- `desktop/src/core/`: pure-Node ESM (`models.mjs`, `pairing.mjs`, `client.mjs`, `updates.mjs`, `storage.mjs`, `local-space.mjs`, `i18n.mjs`) tested against `Tests/CoraKitTests/Fixtures/snapshot.json` and `release.json`.
+- `desktop/src/main/`: Electron shell (`main.mjs`), strict sandboxed preload (`preload.cjs`), and `PageBridge` (`page-bridge.mjs` + `page-bridge-scripts.mjs`) driving Side Browser `WebContentsView` tabs in an isolated world with the colored agent cursor.
+- `desktop/src/renderer/`: `DESIGN.md`-aligned light/dark UI (`window.html`/`window.mjs`, `popover.html`/`popover.mjs`, `styles.css`).
+- Local Space:
+  - **Linux**: native host execution (Node 22 + Docker `cora-brain-db` pgvector + `cora-box` + `systemd --user` `cora-local.service` with linger).
+  - **Windows**: dedicated isolated WSL2 distribution (`cora-local`) exposing the Linux server and Docker containers on `127.0.0.1:4370`.
+- Commands (inside `desktop/`): `npm test`, `npm run e2e -- <cora-checkout> <out-dir>`, `npm run e2e:local -- <cora-checkout>`, `npm run build:linux`, `npm run build:win`.
+- CI: `.github/workflows/linux.yml` (`ubuntu-latest`: unit tests, Playwright Electron E2E in IT/EN, clean-Ubuntu Docker Local Space E2E, `.AppImage` + `.deb` packaging) and `.github/workflows/windows.yml` (`windows-latest`: unit tests, Playwright Electron E2E in IT/EN, NSIS `.exe` installer).
+
 ## Android companion app (`android/`)
 
 Native Kotlin + Jetpack Compose + Material 3 companion app (`space.usecora.android`) at iOS parity:

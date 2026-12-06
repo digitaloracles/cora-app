@@ -107,3 +107,11 @@
 "Done" = "Fine";
 "Sign in to your space and authorize this iPhone to open its panel." = "Accedi al tuo spazio e autorizza questo iPhone ad aprire il pannello.";
 "The panel uses your account’s permissions." = "Il pannello usa i permessi del tuo account.";
+
+"Update the Cora app" = "Aggiorna l’app Cora";
+"%@ needs version %@ or later. You have %@." = "%1$@ richiede la versione %2$@ o successiva. Hai la %3$@.";
+"Open TestFlight" = "Apri TestFlight";
+"Update the space" = "Aggiorna lo spazio";
+"%@ runs %@; this app needs %@. Update it from Settings in the panel." = "%1$@ è alla %2$@; quest’app richiede la %3$@. Aggiornalo da Impostazioni nel pannello.";
+"%@ runs %@; this app needs %@. Ask the owner of the space to update it." = "%1$@ è alla %2$@; quest’app richiede la %3$@. Chiedi al proprietario dello spazio di aggiornarlo.";
+"Open the panel" = "Apri il pannello";

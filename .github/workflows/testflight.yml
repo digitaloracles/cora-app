@@ -1,0 +1,142 @@
+name: TestFlight
+
+# Every v* tag on main uploads the iOS app to App Store Connect for TestFlight, with the tag as its version.
+# A pull request that touches this workflow or the signing setup archives and signs for the App Store without uploading.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/testflight.yml", "ios/project.yml", "ios/Config/**", "ios/Cora/Cora.entitlements"]
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload the build to TestFlight
+        type: boolean
+        default: false
+
+concurrency:
+  group: testflight-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      BUNDLE_ID: space.usecora.ios
+      UPLOAD: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.upload == true }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Version and build number
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $GITHUB_REF_NAME is not on main"; exit 1; }
+          else
+            VERSION=$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"/\1/p' ios/project.yml)
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a semver version: $VERSION"; exit 1; }
+          # Unique and increasing for App Store Connect, also when a run is re-run.
+          BUILD="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "Cora iOS $VERSION ($BUILD), upload: $UPLOAD"
+      - name: Select the newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Install the App Store Connect key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+          chmod 600 "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+      - name: The app record exists in App Store Connect
+        if: env.UPLOAD == 'true'
+        run: |
+          pip3 install --quiet --break-system-packages "pyjwt[crypto]==2.10.1" "requests==2.32.3" || pip3 install --quiet "pyjwt[crypto]==2.10.1" "requests==2.32.3"
+          python3 - <<'PY'
+          import os, sys, time, jwt, requests
+          key = open(f"{os.environ['RUNNER_TEMP']}/keys/AuthKey_{os.environ['ASC_KEY_ID']}.p8").read()
+          token = jwt.encode({"iss": os.environ["ASC_ISSUER_ID"], "iat": int(time.time()), "exp": int(time.time()) + 600, "aud": "appstoreconnect-v1"},
+                             key, algorithm="ES256", headers={"kid": os.environ["ASC_KEY_ID"]})
+          headers = {"Authorization": f"Bearer {token}"}
+          apps = requests.get("https://api.appstoreconnect.apple.com/v1/apps", headers=headers,
+                              params={"filter[bundleId]": os.environ["BUNDLE_ID"]}, timeout=30).json().get("data", [])
+          if not apps:
+              sys.exit(f"No App Store Connect app for {os.environ['BUNDLE_ID']}: create it once in App Store Connect → Apps → + → New App.")
+          app = apps[0]
+          print("app", app["attributes"]["name"], app["id"])
+          builds = requests.get("https://api.appstoreconnect.apple.com/v1/builds", headers=headers, timeout=30,
+                                params={"filter[app]": app["id"], "filter[preReleaseVersion.version]": os.environ["VERSION"], "limit": 50}).json().get("data", [])
+          print("builds already uploaded for", os.environ["VERSION"], sorted(b["attributes"]["version"] for b in builds))
+          PY
+      - name: Install the CI development certificate
+        env:
+          IOS_DEV_P12: ${{ secrets.IOS_DEV_P12 }}
+          IOS_DEV_P12_PASSWORD: ${{ secrets.IOS_DEV_P12_PASSWORD }}
+        run: |
+          # The archive is signed with the persistent development certificate, so a run does not create one on the team;
+          # the export re-signs it for the App Store with the team's distribution signing.
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          printf '%s' "$IOS_DEV_P12" | base64 --decode > "$RUNNER_TEMP/dev.p12"
+          security import "$RUNNER_TEMP/dev.p12" -k "$KEYCHAIN" -P "$IOS_DEV_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/dev.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+      - name: Archive for the App Store
+        run: |
+          set -o pipefail
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+                -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild archive -project ios/CoraiOS.xcodeproj -scheme Cora -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/Cora.xcarchive \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
+            "${AUTH[@]}" 2>&1 | tail -40
+      - name: Export (and upload) for App Store Connect
+        run: |
+          set -o pipefail
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+                -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          DESTINATION=$([ "$UPLOAD" = true ] && echo upload || echo export)
+          sed -e "s/TEAM_ID/$TEAM_ID/" -e "s/DESTINATION/$DESTINATION/" ios/Config/ExportOptions-AppStore.plist > "$RUNNER_TEMP/ExportOptions.plist"
+          xcodebuild -exportArchive -archivePath build/Cora.xcarchive \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath build/export "${AUTH[@]}" 2>&1 | tail -40
+          if [ "$UPLOAD" != true ]; then
+            ls -la build/export
+          fi
+      - name: Check version, signature and push environment
+        run: |
+          # The uploaded package stays with App Store Connect; an export-only run leaves the IPA to inspect.
+          APP=build/Cora.xcarchive/Products/Applications/Cora.app
+          if [ -f build/export/Cora.ipa ]; then
+            mkdir -p build/check && (cd build/check && unzip -q ../export/Cora.ipa) && APP=build/check/Payload/Cora.app
+            codesign -dvv "$APP" 2>&1 | grep -E 'Identifier|Authority|TeamIdentifier'
+            codesign -dvv "$APP" 2>&1 | grep -q 'Authority=Apple Distribution' || { echo "not signed for distribution"; exit 1; }
+            codesign -d --entitlements :- "$APP" > "$RUNNER_TEMP/entitlements.plist"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$RUNNER_TEMP/entitlements.plist")" = production
+          fi
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CoraPushEnvironment' "$APP/Info.plist")" = production
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE_ID"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")" = "$BUILD"
+          echo "Cora iOS $VERSION ($BUILD), push environment production, uploaded: $UPLOAD" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Remove the keys
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/keys"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

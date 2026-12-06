@@ -1,0 +1,112 @@
+{
+  "name": "cora-desktop",
+  "version": "0.3.10",
+  "description": "Cora desktop app for Linux and Windows: menu tray, live agents, space panel, in-app agent browser and local space",
+  "type": "module",
+  "main": "src/main/main.mjs",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/digitaloracles/cora-app.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/core.test.mjs",
+    "e2e": "node test/e2e-electron.mjs",
+    "e2e:local": "node test/e2e-local-linux.mjs",
+    "build:linux": "node scripts/stage-server.mjs && electron-builder --linux AppImage deb --publish never",
+    "build:win": "node scripts/stage-server.mjs && electron-builder --win nsis --publish never",
+    "stage:server": "node scripts/stage-server.mjs",
+    "build:linux:dir": "node scripts/stage-server.mjs && electron-builder --linux dir --publish never",
+    "e2e:local:win": "node test/e2e-local-windows-wsl.mjs"
+  },
+  "build": {
+    "appId": "space.usecora.desktop",
+    "productName": "Cora",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "protocols": [
+      {
+        "name": "Cora Connect",
+        "schemes": [
+          "cora"
+        ]
+      }
+    ],
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Utility",
+      "maintainer": "Digital Oracles <info@usecora.space>",
+      "desktop": {
+        "entry": {
+          "Name": "Cora",
+          "MimeType": "x-scheme-handler/cora;",
+          "StartupWMClass": "Cora"
+        }
+      },
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Cora-linux-${arch}.${ext}",
+      "executableName": "cora"
+    },
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Cora-windows-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "extraResources": [
+      {
+        "from": "server-bundle",
+        "to": "server",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "server-bundle/node_modules",
+        "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
+    "playwright": "^1.51.1"
+  },
+  "author": "Digital Oracles <info@usecora.space>"
+}
