@@ -1,6 +1,6 @@
 {
   "name": "cora-desktop",
-  "version": "0.3.10",
+  "version": "0.4.0",
   "description": "Cora desktop app for Linux and Windows: menu tray, live agents, space panel, in-app agent browser and local space",
   "type": "module",
   "main": "src/main/main.mjs",

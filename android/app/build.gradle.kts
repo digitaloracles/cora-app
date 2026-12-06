@@ -19,8 +19,8 @@ android {
         applicationId = "space.usecora.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 34
-        versionName = "0.3.10"
+        versionCode = 35
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

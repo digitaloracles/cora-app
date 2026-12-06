@@ -165,8 +165,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Cora.dmg" "$RUNNER_TEMP/Cora.zip" --title "Cora $GITHUB_REF_NAME" \
-            --notes "macOS 14 or later. Signed with Developer ID and notarized by Apple: open Cora.dmg and drag Cora into Applications."
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          Cora $TAG (bundled Cora server $CORA_REF).
+
+          - **macOS 14+**: signed with Developer ID and notarized by Apple — open \`Cora.dmg\` and drag Cora into Applications (\`Cora.zip\` is used by in-app updates).
+          - **Linux (x64)**: install \`Cora-linux-x86_64.AppImage\` or \`Cora-linux-amd64.deb\` and verify against \`SHA256SUMS-linux.txt\`.
+          - **Android**: install from Google Play Internal Testing or verify \`Cora-android-release.apk\` / \`Cora-android-release.aab\` against \`SHA256SUMS-android.txt\`.
+          - **Windows (x64, preview)**: \`Cora-windows-x64.exe\` (remote spaces and in-app browser; unsigned preview, WSL2 local space and Authenticode signing pending).
+          - **iOS**: distributed via TestFlight.
+          EOF
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --latest=false --title "Cora $TAG" --notes-file "$NOTES_FILE" || true
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "$RUNNER_TEMP/Cora.dmg" "$RUNNER_TEMP/Cora.zip" --clobber; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
+          gh release edit "$TAG" --prerelease=false --latest --title "Cora $TAG" --notes-file "$NOTES_FILE"
 
   # The agents' computer, built once per version of cora's box/ for each kind of Mac's VM on a native Linux runner,
   # published as a release of this public repo: the app downloads it instead of building 2.5 GB on the person's Mac.

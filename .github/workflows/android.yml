@@ -99,7 +99,7 @@ jobs:
             exit 1
           fi
           cp app/build/outputs/bundle/release/app-release.aab dist/Cora-android-release.aab
-          (cd dist && sha256sum * > SHA256SUMS-android.txt && cat SHA256SUMS-android.txt)
+          (cd dist && sha256sum Cora-android-release*.apk Cora-android-release.aab > SHA256SUMS-android.txt && cat SHA256SUMS-android.txt)
       - name: Verify release APK/AAB signatures and compiled Firebase resources
         run: |
           set -euo pipefail
@@ -132,7 +132,7 @@ jobs:
       - name: Instrumented UI tests + real Cora server E2E on KVM Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 36
           arch: x86_64
           target: google_apis
           profile: pixel_6
@@ -167,5 +167,17 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF#refs/tags/}"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Cora $TAG" --notes "Cora $TAG" || true
-          gh release upload "$TAG" android/dist/* --clobber
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --latest=false --title "Cora $TAG" --notes "Cora $TAG — publishing platform assets..." || true
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" \
+              android/dist/Cora-android-release*.apk \
+              android/dist/Cora-android-release.aab \
+              android/dist/SHA256SUMS-android.txt \
+              --clobber; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
