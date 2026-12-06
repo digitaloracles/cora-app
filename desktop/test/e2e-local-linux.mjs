@@ -1,88 +1,189 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { BRAIN_CONTAINER, LocalSpaceManager, checkDockerReady, ensureSpaceEnv, firstFreePort, parseBrainAccess } from "../src/core/local-space.mjs";
+import { _electron as electron } from "playwright";
+import { BRAIN_CONTAINER, LocalSpaceManager, checkDockerReady, firstFreePort, parseBrainAccess, SYSTEMD_SERVICE } from "../src/core/local-space.mjs";
 
 const execFileAsync = promisify(execFile);
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DESKTOP_DIR = resolve(__dirname, "..");
+
 const coraCheckout = resolve(process.argv[2] || process.env.CORA_SERVER_SRC || "");
+const outDir = resolve(process.argv[3] || join(DESKTOP_DIR, "dist", "local-e2e-shots"));
 if (!coraCheckout) {
-  console.error("Usage: node test/e2e-local-linux.mjs <cora-checkout>");
+  console.error("Usage: node test/e2e-local-linux.mjs <cora-checkout> [shots-dir]");
   process.exit(1);
 }
 
+// Re-exec under xvfb-run automatically when headless without DISPLAY (e.g. CI job step)
+if (process.platform === "linux" && !process.env.DISPLAY && !process.env.CORA_IN_XVFB) {
+  execFileSync("xvfb-run", ["-a", "-s", "-screen 0 1440x900x24", process.execPath, fileURLToPath(import.meta.url), coraCheckout, outDir], {
+    stdio: "inherit",
+    env: { ...process.env, CORA_IN_XVFB: "1" },
+  });
+  process.exit(0);
+}
+
+mkdirSync(outDir, { recursive: true });
 const root = mkdtempSync(join(tmpdir(), "cora-linux-local-e2e-"));
+const xdgConfig = join(root, "xdg-config");
+const profileDir = join(root, "electron-profile");
+const localRoot = join(root, "local-space");
+mkdirSync(xdgConfig, { recursive: true });
+mkdirSync(profileDir, { recursive: true });
+
 const port = await firstFreePort(14370, 50);
 assert.ok(port, "found free port for local Cora server");
 const brainPort = await firstFreePort(15442, 50);
 assert.ok(brainPort, "found free port for cora-brain-db");
 
-const mgr = new LocalSpaceManager({ root, platform: "linux", serverSrc: coraCheckout });
-let serverProc = null;
+const mgr = new LocalSpaceManager({
+  root: localRoot,
+  platform: "linux",
+  env: { ...process.env, XDG_CONFIG_HOME: xdgConfig, CORA_LOCAL_PORT: String(port), CORA_BRAIN_PORT: String(brainPort) },
+});
+
+let electronApp = null;
+let electronApp2 = null;
 
 try {
   const docker = await checkDockerReady();
   assert.equal(docker.ready, true, `Docker must be available on clean Linux runner: ${docker.error || ""}`);
   console.log(`[local-e2e] Docker ready: ${docker.version}`);
 
-  // 1. Fresh space creation (wizard step: settings + pgvector cora-brain-db + server start)
-  const { env } = ensureSpaceEnv({}, { homeDir: mgr.homeDir, port, brainPort });
-  mgr.writeEnv(env);
-  const brain = await mgr.ensureBrainContainer(env);
-  console.log("[local-e2e] Brain container:", brain);
-  assert.equal(brain.started, true);
-
-  // Start Cora server directly with the generated env (as systemd unit does)
-  serverProc = spawn(process.execPath, [join(coraCheckout, "src", "main.js")], {
-    cwd: coraCheckout,
-    env: { ...process.env, ...env },
-    stdio: ["ignore", "pipe", "pipe"],
+  // 1. Stage Cora server and package the Linux unpacked Electron bundle (identical contents to .deb/.AppImage)
+  console.log("[local-e2e] Staging Cora server and packaging linux-unpacked app...");
+  execFileSync(process.execPath, [join(DESKTOP_DIR, "scripts", "stage-server.mjs"), coraCheckout], {
+    cwd: DESKTOP_DIR,
+    stdio: "inherit",
   });
-  let stdout = "", stderr = "";
-  serverProc.stdout.on("data", (d) => { stdout += d.toString(); });
-  serverProc.stderr.on("data", (d) => { stderr += d.toString(); });
+  execFileSync("npx", ["electron-builder", "--linux", "dir", "--publish", "never"], {
+    cwd: DESKTOP_DIR,
+    stdio: "inherit",
+  });
 
-  let health = null;
-  for (let i = 0; i < 60; i += 1) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/healthz`);
-      if (res.ok) { health = (await res.text()).trim(); break; }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  assert.ok(health, `Local Cora server did not answer /healthz. stdout:\n${stdout}\nstderr:\n${stderr}`);
-  console.log("[local-e2e] Local server healthy:", health);
+  const packagedBin = join(DESKTOP_DIR, "dist", "linux-unpacked", "cora");
+  const bundledMain = join(DESKTOP_DIR, "dist", "linux-unpacked", "resources", "server", "src", "main.js");
+  assert.equal(existsSync(packagedBin), true, `Packaged Linux binary exists at ${packagedBin}`);
+  assert.equal(existsSync(bundledMain), true, `Bundled Cora server exists inside package at ${bundledMain}`);
+  assert.equal(existsSync(join(DESKTOP_DIR, "dist", "linux-unpacked", "resources", "server", "node_modules")), true, "Bundled Cora server includes node_modules");
+  console.log(`[local-e2e] Verified packaged app & bundled server: ${bundledMain}`);
 
-  // Check web notifications VAPID key is active on the running space
+  // 2. Launch the PACKAGED app with NO CORA_SERVER_SRC in env — it must discover its own resources/server!
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.CORA_SERVER_SRC;
+  cleanEnv.CORA_LOCAL_ROOT = localRoot;
+  cleanEnv.CORA_LOCAL_PORT = String(port);
+  cleanEnv.CORA_BRAIN_PORT = String(brainPort);
+  cleanEnv.CORA_SKIP_BOX_BUILD = "1";
+  cleanEnv.XDG_CONFIG_HOME = xdgConfig;
+  cleanEnv.CORA_LOCALE = "en";
+  cleanEnv.ELECTRON_DISABLE_SECURITY_WARNINGS = "1";
+
+  electronApp = await electron.launch({
+    executablePath: packagedBin,
+    args: ["--no-sandbox", "--disable-gpu", "--data-dir", profileDir, "--locale", "en", "--mode", "local"],
+    env: cleanEnv,
+  });
+  const win = await electronApp.firstWindow();
+  await win.waitForSelector("#local-create-btn", { timeout: 20000 });
+
+  // Verify the packaged app detected its bundled server before clicking Create
+  const bodyBefore = await win.locator("body").innerText();
+  assert.ok(bodyBefore.includes("Bundled"), `Packaged app must detect its bundled server, got: ${bodyBefore}`);
+
+  // 3. Click "Create local space" in the real UI — NO test-spawned server!
+  console.log("[local-e2e] Clicking Create local space inside packaged app...");
+  await win.click("#local-create-btn");
+
+  // Wait for UI to transition to Running (127.0.0.1:<port>)
+  await win.waitForFunction(
+    (expectedPort) => {
+      const err = document.getElementById("local-error-msg")?.textContent || "";
+      if (err) throw new Error(`Local space UI error: ${err}`);
+      const status = document.getElementById("local-status-value")?.textContent || "";
+      return status.includes(`Running (127.0.0.1:${expectedPort})`);
+    },
+    port,
+    { timeout: 120000 },
+  );
+  await win.screenshot({ path: join(outDir, "local-space-running.png") });
+  console.log(`[local-e2e] Packaged app UI transitioned to Running (127.0.0.1:${port})`);
+
+  // 4. Verify systemd user unit was written by the app pointing to bundled resources/server/src/main.js
+  const unitPath = join(xdgConfig, "systemd", "user", SYSTEMD_SERVICE);
+  assert.equal(existsSync(unitPath), true, `cora-local.service must be written by the app at ${unitPath}`);
+  const unitText = readFileSync(unitPath, "utf8");
+  assert.ok(unitText.includes("resources/server/src/main.js"), `systemd unit must reference bundled server:\n${unitText}`);
+  console.log("[local-e2e] Verified cora-local.service unit written by app:", unitPath);
+
+  // 5. Verify live Cora server answers /healthz and /api/me
+  const healthRes = await fetch(`http://127.0.0.1:${port}/healthz`);
+  assert.equal(healthRes.status, 200, "/healthz must respond 200 from app-started local server");
   const meRes = await fetch(`http://127.0.0.1:${port}/api/me`);
-  assert.equal(meRes.status, 200);
+  assert.equal(meRes.status, 200, "/api/me must respond 200");
+  console.log("[local-e2e] Local server healthy while packaged app is open");
 
-  // Check systemd unit generation succeeds cleanly
-  const unit = await mgr.installSystemdUnit({ serverSrc: coraCheckout, start: false });
-  assert.ok(unit.unitPath.endsWith("cora-local.service"));
-  console.log("[local-e2e] Systemd user unit written:", unit.unitPath);
+  // 6. Close the packaged app completely and prove the Local Space stays alive!
+  await electronApp.close();
+  electronApp = null;
+  await new Promise((r) => setTimeout(r, 2000));
+  const afterCloseRes = await fetch(`http://127.0.0.1:${port}/healthz`);
+  assert.equal(afterCloseRes.status, 200, "Local Cora server must remain alive after the desktop app closes");
+  console.log("[local-e2e] Local server verified ALIVE after packaged app closed");
 
-  // 2. Older-space migration check: strip BRAIN_DATABASE_URL and VAPID_KEY, verify completeOlderSpace restores both while preserving earlier settings.
-  const originalAdmin = env.CORA_ADMIN_PASSWORD;
-  const originalSession = env.CORA_SESSION_KEY;
-  const older = { ...env };
+  // 7. Older-space auto-upgrade on launch: strip BRAIN_DATABASE_URL and VAPID_KEY, relaunch packaged app, verify restored without clobbering secrets
+  const envBefore = mgr.readEnv();
+  const originalAdmin = envBefore.CORA_ADMIN_PASSWORD;
+  const originalSession = envBefore.CORA_SESSION_KEY;
+  assert.ok(originalAdmin && originalSession, "initial secrets exist in env");
+  const older = { ...envBefore };
   delete older.BRAIN_DATABASE_URL;
   delete older.VAPID_KEY;
   mgr.writeEnv(older);
-  const completed = await mgr.completeOlderSpace({ startBrain: false });
-  assert.equal(completed.upgraded, true);
-  assert.ok(completed.added.includes("VAPID_KEY"));
-  assert.ok(completed.added.includes("BRAIN_DATABASE_URL"));
-  const restored = mgr.readEnv();
-  assert.equal(restored.CORA_ADMIN_PASSWORD, originalAdmin);
-  assert.equal(restored.CORA_SESSION_KEY, originalSession);
-  assert.ok(parseBrainAccess(restored.BRAIN_DATABASE_URL));
-  console.log("[local-e2e] Older space completion PASS");
-  console.log("LINUX LOCAL SPACE E2E PASS");
+
+  electronApp2 = await electron.launch({
+    executablePath: packagedBin,
+    args: ["--no-sandbox", "--disable-gpu", "--data-dir", profileDir, "--locale", "en", "--mode", "local"],
+    env: cleanEnv,
+  });
+  await electronApp2.firstWindow();
+  let restored = {};
+  for (let i = 0; i < 30; i += 1) {
+    restored = mgr.readEnv();
+    if (restored.VAPID_KEY && restored.BRAIN_DATABASE_URL) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.equal(restored.CORA_ADMIN_PASSWORD, originalAdmin, "existing admin password preserved");
+  assert.equal(restored.CORA_SESSION_KEY, originalSession, "existing session key preserved");
+  assert.ok(restored.VAPID_KEY, "VAPID_KEY restored on app startup");
+  assert.ok(parseBrainAccess(restored.BRAIN_DATABASE_URL), "BRAIN_DATABASE_URL restored on app startup");
+  console.log("[local-e2e] Older-space auto-upgrade on packaged app launch PASS");
+
+  // 8. Stop local space via Stop button in the UI and confirm /healthz goes down
+  const win2 = electronApp2.windows()[0];
+  await win2.waitForSelector("#local-stop-btn", { timeout: 10000 });
+  await win2.click("#local-stop-btn");
+  await win2.waitForFunction(
+    () => (document.getElementById("local-status-value")?.textContent || "").includes("Configured (stopped)"),
+    { timeout: 15000 },
+  );
+  let stillUp = false;
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1000) });
+    stillUp = r.ok;
+  } catch {}
+  assert.equal(stillUp, false, "Local space stopped cleanly via UI Stop button");
+  console.log("[local-e2e] Local space UI Stop button PASS");
+  console.log("PACKAGED LINUX LOCAL SPACE E2E PASS");
 } finally {
-  if (serverProc && !serverProc.killed) serverProc.kill("SIGTERM");
+  if (electronApp) await electronApp.close().catch(() => {});
+  if (electronApp2) await electronApp2.close().catch(() => {});
+  await mgr.stop().catch(() => {});
   await execFileAsync("docker", ["rm", "-f", BRAIN_CONTAINER]).catch(() => {});
   rmSync(root, { recursive: true, force: true });
 }

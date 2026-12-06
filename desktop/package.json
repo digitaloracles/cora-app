@@ -14,8 +14,10 @@
     "test": "node --test test/core.test.mjs",
     "e2e": "node test/e2e-electron.mjs",
     "e2e:local": "node test/e2e-local-linux.mjs",
-    "build:linux": "electron-builder --linux AppImage deb --publish never",
-    "build:win": "electron-builder --win nsis --publish never"
+    "build:linux": "node scripts/stage-server.mjs && electron-builder --linux AppImage deb --publish never",
+    "build:win": "node scripts/stage-server.mjs && electron-builder --win nsis --publish never",
+    "stage:server": "node scripts/stage-server.mjs",
+    "build:linux:dir": "node scripts/stage-server.mjs && electron-builder --linux dir --publish never"
   },
   "build": {
     "appId": "space.usecora.desktop",
@@ -62,7 +64,8 @@
           ]
         }
       ],
-      "artifactName": "Cora-linux-${arch}.${ext}"
+      "artifactName": "Cora-linux-${arch}.${ext}",
+      "executableName": "cora"
     },
     "win": {
       "icon": "assets/icon.png",
@@ -81,7 +84,23 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
-    }
+    },
+    "extraResources": [
+      {
+        "from": "server-bundle",
+        "to": "server",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "server-bundle/node_modules",
+        "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
   },
   "devDependencies": {
     "electron": "^35.1.5",

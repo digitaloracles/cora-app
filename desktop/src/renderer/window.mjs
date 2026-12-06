@@ -33,9 +33,16 @@ function renderTopbar() {
   const options = state.spaces.map((s) =>
     `<option value="${esc(s.connection.server)}" ${s.connection.server === state.selectedServer ? "selected" : ""}>${esc(s.connection.spaceName)}</option>`,
   ).join("");
-  const updateChip = state.update?.status === "update-available" && !state.update.dismissed && state.update.release
-    ? `<button class="update-chip" data-action="open-update">${esc(tr("updateAvailable", { version: state.update.release.version }))}</button>`
-    : "";
+  const upd = state.update;
+  let updateChip = "";
+  if (upd?.status === "update-available" && !upd.dismissed && upd.release) {
+    let chipLabel = tr("updateAvailable", { version: upd.release.version });
+    if (upd.stage === "downloading") chipLabel = tr("downloadingUpdate");
+    else if (upd.stage === "verifying") chipLabel = tr("verifyingUpdate");
+    else if (upd.stage === "installed") chipLabel = `✓ ${tr("updateReady")}`;
+    else if (upd.stage === "error") chipLabel = `! ${tr("tryAgain")}`;
+    updateChip = `<button class="update-chip" id="update-chip" data-action="open-update" data-update-stage="${esc(upd.stage || "idle")}" title="${esc(upd.error || "")}">${esc(chipLabel)}</button>`;
+  }
   const tabCount = state.browser?.tabs?.length || 0;
   bar.innerHTML = `
     <div class="brand-mark"><img src="../../assets/icon.svg" alt="Cora" /></div>
@@ -68,7 +75,8 @@ function renderTopbar() {
   bar.querySelector('[data-action="refresh"]')?.addEventListener("click", () => window.coraDesktop.refreshSpace(state.selectedServer));
   bar.querySelector('[data-action="toggle-browser"]')?.addEventListener("click", () => window.coraDesktop.toggleBrowser(!state.browser.open));
   bar.querySelector('[data-action="open-update"]')?.addEventListener("click", () => {
-    if (state.update?.release?.htmlUrl) window.coraDesktop.openExternal(state.update.release.htmlUrl);
+    if (state.update?.stage === "downloading" || state.update?.stage === "verifying") return;
+    window.coraDesktop.installUpdate();
   });
 }
 
@@ -397,16 +405,25 @@ function renderPlansView(pane, space) {
 
 function renderLocalView(pane) {
   const ls = state.localSpace;
+  const prog = state.localProgress || { busy: false, step: "", error: "" };
   const isWin = state.platform === "win32";
   const engines = ls?.engines || {};
+  const statusLabel = ls?.running
+    ? `Running (127.0.0.1:${ls.port})`
+    : (ls?.exists ? "Configured (stopped)" : "Not created");
+  const primaryLabel = ls?.running
+    ? tr("openLocalPanel")
+    : (ls?.exists ? tr("startLocalSpace") : tr("setupLocalSpace"));
   pane.innerHTML = `
     <div class="page-pad">
       <div class="card" style="display:flex;flex-direction:column;gap:10px">
         <h2 style="margin:0;font-size:18px">${esc(isWin ? tr("localWinTitle") : tr("localLinuxTitle"))}</h2>
         <div class="small muted">${esc(isWin ? tr("localWinSubtitle") : tr("localLinuxSubtitle"))}</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:4px">
-          <div class="card"><div class="small muted">Status</div><strong>${ls?.running ? "Running (127.0.0.1:" + ls.port + ")" : (ls?.exists ? "Configured (stopped)" : "Not created")}</strong></div>
+          <div class="card"><div class="small muted">Status</div><strong id="local-status-value">${esc(statusLabel)}</strong></div>
           <div class="card"><div class="small muted">${isWin ? "WSL2" : "Docker"}</div><strong>${isWin ? (ls?.wsl?.ready ? (ls.wsl.hasCoraDistro ? "cora-local ready" : "WSL2 ready") : "WSL2 required") : (ls?.docker?.ready ? "Docker " + ls.docker.version : "Docker required")}</strong></div>
+          <div class="card"><div class="small muted">Server</div><strong>${ls?.serverBundled ? "Bundled" : "Download on setup"}</strong></div>
+          ${!isWin ? `<div class="card"><div class="small muted">systemd unit</div><strong id="local-unit-status">${ls?.unitInstalled ? "Installed" : "Not installed"}</strong></div>` : ""}
           <div class="card"><div class="small muted">Folder</div><div class="mono small" style="word-break:break-all">${esc(ls?.root || "")}</div></div>
         </div>
         <div class="card">
@@ -415,14 +432,21 @@ function renderLocalView(pane) {
             ${Object.entries(engines).map(([name, path]) => `<span class="badge">${esc(name)}: ${path ? "ready" : "not installed"}</span>`).join("")}
           </div>
         </div>
+        ${prog.busy ? `<div class="small" id="local-progress-msg" style="color:var(--accent)">${esc(prog.step || "Working…")}</div>` : ""}
+        ${prog.error ? `<div class="small" id="local-error-msg" style="color:var(--level-critical);white-space:pre-wrap">${esc(prog.error)}</div>` : ""}
         <div class="field-row">
-          <button class="btn-primary" id="local-create-btn">${esc(ls?.exists ? tr("openLocalSpace") : tr("setupLocalSpace"))}</button>
-          <button class="btn-subtle" id="local-refresh-btn">${esc(tr("refresh"))}</button>
+          <button class="btn-primary" id="local-create-btn" ${prog.busy ? "disabled" : ""}>${esc(primaryLabel)}</button>
+          ${ls?.running ? `<button class="btn-subtle" id="local-stop-btn" ${prog.busy ? "disabled" : ""}>${esc(tr("stopLocalSpace"))}</button>` : ""}
+          <button class="btn-subtle" id="local-refresh-btn" ${prog.busy ? "disabled" : ""}>${esc(tr("refresh"))}</button>
         </div>
       </div>
     </div>
   `;
-  $("local-create-btn").addEventListener("click", () => window.coraDesktop.localSpaceCreate());
+  $("local-create-btn").addEventListener("click", () => {
+    if (ls?.running) window.coraDesktop.localSpaceOpen();
+    else window.coraDesktop.localSpaceCreate();
+  });
+  $("local-stop-btn")?.addEventListener("click", () => window.coraDesktop.localSpaceStop());
   $("local-refresh-btn").addEventListener("click", () => window.coraDesktop.localSpaceStatus());
 }
 

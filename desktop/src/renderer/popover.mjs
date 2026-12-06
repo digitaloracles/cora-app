@@ -18,13 +18,20 @@ function render() {
   const openPlans = snap?.plans?.open || [];
   const choices = snap?.choices || [];
 
-  const updateBanner = state.update?.status === "update-available" && !state.update.dismissed && state.update.release ? `
+  const upd = state.update;
+  const updateBanner = upd?.status === "update-available" && !upd.dismissed && upd.release ? `
     <div class="update-banner">
-      <strong style="font-size:12px">${esc(tr("updateAvailable", { version: state.update.release.version }))}</strong>
-      <div class="small muted">${esc(tr("youHave", { version: state.version }))}</div>
+      <strong style="font-size:12px">${esc(tr("updateAvailable", { version: upd.release.version }))}</strong>
+      <div class="small muted" id="pop-update-status">${esc(
+        upd.stage === "downloading" ? tr("downloadingUpdate")
+        : upd.stage === "verifying" ? tr("verifyingUpdate")
+        : upd.stage === "installed" ? tr("updateReady")
+        : upd.stage === "error" ? (upd.error || tr("tryAgain"))
+        : tr("youHave", { version: state.version })
+      )}</div>
       <div style="display:flex;gap:8px;align-items:center">
-        <button class="btn-primary small" id="pop-update">${esc(tr("updateNow"))}</button>
-        <button class="small muted" id="pop-later">${esc(tr("later"))}</button>
+        <button class="btn-primary small" id="pop-update" ${(upd.stage === "downloading" || upd.stage === "verifying") ? "disabled" : ""}>${esc(upd.stage === "error" ? tr("tryAgain") : tr("updateNow"))}</button>
+        ${upd.stage === "error" ? `<button class="small muted" id="pop-download">${esc(tr("downloadManually"))}</button>` : `<button class="small muted" id="pop-later">${esc(tr("later"))}</button>`}
         <button class="small muted" id="pop-notes">${esc(tr("whatsNew"))}</button>
       </div>
     </div>
@@ -113,6 +120,9 @@ function render() {
   document.getElementById("pop-open")?.addEventListener("click", () => window.coraDesktop.openMainWindow("panel"));
   document.getElementById("pop-quit")?.addEventListener("click", () => window.coraDesktop.quitApp());
   document.getElementById("pop-update")?.addEventListener("click", () => {
+    window.coraDesktop.installUpdate();
+  });
+  document.getElementById("pop-download")?.addEventListener("click", () => {
     if (state.update?.release?.htmlUrl) window.coraDesktop.openExternal(state.update.release.htmlUrl);
   });
   document.getElementById("pop-notes")?.addEventListener("click", () => {

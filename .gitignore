@@ -8,3 +8,5 @@ DerivedData/
 # Desktop (Electron Linux/Windows)
 desktop/node_modules/
 desktop/dist/
+
+desktop/server-bundle/

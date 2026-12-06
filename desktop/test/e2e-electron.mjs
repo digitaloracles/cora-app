@@ -132,6 +132,7 @@ try {
     env: {
       ...process.env,
       CORA_UPDATE_FEED: `${auxBase}/releases/latest`,
+      CORA_UPDATE_DRY_INSTALL: "1",
       CORA_DATA_DIR: dataDir,
       CORA_LOCALE: locale,
       CORA_APP_VERSION: "0.0.1",
@@ -262,6 +263,16 @@ try {
 
   const closeRes = await executeTool({ name: "app_browser", args: { action: "close" } }, ctx);
   assert.ok(!closeRes.text.startsWith("error:"), `app_browser close failed: ${closeRes.text}`);
+
+  // 7b. Real verified auto-update click: download asset + SHA256SUMS + verify digest on disk
+  await mainWin.waitForSelector('#update-chip', { timeout: 10000 });
+  await mainWin.click('#update-chip');
+  await mainWin.waitForFunction(() => document.getElementById('update-chip')?.dataset.updateStage === 'installed', { timeout: 15000 });
+  const expectedAsset = process.platform === "win32" ? "Cora-windows-x64.exe" : "Cora-linux-x64.AppImage";
+  const downloadedPath = join(dataDir, "updates", expectedAsset);
+  assert.equal(existsSync(downloadedPath), true, `Verified update package written to ${downloadedPath}`);
+  assert.equal(createHash("sha256").update(readFileSync(downloadedPath)).digest("hex"), fakeSha, "Downloaded update matches SHA256SUMS");
+  note(`Verified auto-update download & SHA-256 check PASS (${expectedAsset})`);
 
   // 8. Local Space wizard view screenshot
   await mainWin.click('[data-mode="local"]');

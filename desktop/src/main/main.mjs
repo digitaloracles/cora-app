@@ -5,10 +5,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CoraClient, exchangePairing } from "../core/client.mjs";
 import { getDictionary, resolveLocale } from "../core/i18n.mjs";
-import { LocalSpaceManager, LOCAL_SERVER, ensureSpaceEnv } from "../core/local-space.mjs";
+import { LocalSpaceManager, LOCAL_SERVER } from "../core/local-space.mjs";
 import { authorizeURL, newState, normalizeOrigin, panelChallenge, parseConnectLink } from "../core/pairing.mjs";
 import { SpaceStorage } from "../core/storage.mjs";
-import { checkLatestRelease } from "../core/updates.mjs";
+import { checkLatestRelease, downloadAndVerifyUpdate, installVerifiedUpdate } from "../core/updates.mjs";
 import { PageBridge, normalizeBrowserAddress } from "./page-bridge.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -180,6 +180,8 @@ class CoraDesktopApp {
       secretBackend: createSecretBackend(),
     });
     this.localSpace = new LocalSpaceManager({
+      rootDir: ROOT_DIR,
+      resourcesPath: process.resourcesPath || "",
       serverSrc: process.env.CORA_SERVER_SRC || "",
     });
     this.mainWindow = null;
@@ -191,8 +193,9 @@ class CoraDesktopApp {
     this.pendingPairings = new Map(); // state -> { server, verifier, createdAt }
     this.unrequestedLink = null;
     this.pairingState = { status: "idle", error: "" };
-    this.updateState = { status: "idle", release: null, dismissed: false, error: "" };
+    this.updateState = { status: "idle", stage: "idle", release: null, dismissed: false, error: "", verifiedPath: "", installMode: "" };
     this.localStatus = null;
+    this.localProgress = { busy: false, step: "", error: "" };
     this.browser = new SideBrowserManager({
       onChange: (removedTab) => {
         if (removedTab && this.mainWindow && !this.mainWindow.isDestroyed()) {
@@ -708,12 +711,78 @@ class CoraDesktopApp {
   async checkForUpdates() {
     try {
       const result = await checkLatestRelease({ currentVersion: APP_VERSION });
-      this.updateState = { ...result, dismissed: false, error: "" };
+      this.updateState = {
+        ...result,
+        stage: "idle",
+        dismissed: false,
+        error: "",
+        verifiedPath: "",
+        installMode: "",
+      };
     } catch (error) {
-      this.updateState = { status: "error", release: null, dismissed: false, error: error.message };
+      this.updateState = {
+        status: "error",
+        stage: "error",
+        release: null,
+        dismissed: false,
+        error: error.message,
+        verifiedPath: "",
+        installMode: "",
+      };
     }
     this.broadcastState();
     return this.updateState;
+  }
+
+  async installUpdate() {
+    if (!this.updateState.release) {
+      await this.checkForUpdates();
+    }
+    const release = this.updateState.release;
+    if (!release || this.updateState.status !== "update-available") {
+      this.updateState = {
+        ...this.updateState,
+        stage: "error",
+        error: "No newer release available to install",
+      };
+      this.broadcastState();
+      return this.updateState;
+    }
+    try {
+      const destDir = join(app.getPath("userData"), "updates");
+      const verified = await downloadAndVerifyUpdate({
+        currentVersion: APP_VERSION,
+        release,
+        destDir,
+        onProgress: ({ stage }) => {
+          this.updateState = { ...this.updateState, stage, error: "" };
+          this.broadcastState();
+        },
+      });
+      this.updateState = { ...this.updateState, stage: "installing", verifiedPath: verified.filePath };
+      this.broadcastState();
+      const installed = installVerifiedUpdate({ filePath: verified.filePath });
+      this.updateState = {
+        ...this.updateState,
+        stage: "installed",
+        error: "",
+        verifiedPath: verified.filePath,
+        installMode: installed.mode,
+      };
+      this.broadcastState();
+      if (installed.mode === "appimage-replace" && process.env.CORA_UPDATE_DRY_INSTALL !== "1") {
+        setTimeout(() => app.quit(), 400);
+      }
+      return this.updateState;
+    } catch (error) {
+      this.updateState = {
+        ...this.updateState,
+        stage: "error",
+        error: error.message || String(error),
+      };
+      this.broadcastState();
+      return this.updateState;
+    }
   }
 
   buildState() {
@@ -749,6 +818,7 @@ class CoraDesktopApp {
       unrequested: this.unrequestedLink ? { server: this.unrequestedLink.server, host: new URL(this.unrequestedLink.server).host } : null,
       update: this.updateState,
       localSpace: this.localStatus,
+      localProgress: this.localProgress,
       browser: {
         open: this.browser.open,
         tabs: this.browser.listTabs(),
@@ -858,6 +928,7 @@ class CoraDesktopApp {
       return { ok: true };
     });
     ipcMain.handle("cora:check-update", () => this.checkForUpdates());
+    ipcMain.handle("cora:install-update", () => this.installUpdate());
     ipcMain.handle("cora:dismiss-update", () => { this.updateState.dismissed = true; this.broadcastState(); return { ok: true }; });
     ipcMain.handle("cora:open-external", (_e, url) => {
       if (/^https?:\/\//i.test(String(url || ""))) return shell.openExternal(url);
@@ -870,14 +941,40 @@ class CoraDesktopApp {
     });
     ipcMain.handle("cora:local-status", () => this.refreshLocalStatus());
     ipcMain.handle("cora:local-create", async () => {
-      let created = false;
-      if (!this.localSpace.exists()) {
-        const { env } = ensureSpaceEnv({}, { homeDir: this.localSpace.homeDir });
-        this.localSpace.writeEnv(env);
-        created = true;
+      this.localProgress = { busy: true, step: "Starting local space…", error: "" };
+      this.broadcastState();
+      try {
+        const result = await this.localSpace.createAndStart({
+          onProgress: (step) => {
+            this.localProgress = { busy: true, step, error: "" };
+            this.broadcastState();
+          },
+        });
+        this.localProgress = { busy: false, step: "", error: "" };
+        const status = await this.refreshLocalStatus();
+        return { ...status, ...result };
+      } catch (error) {
+        this.localProgress = { busy: false, step: "", error: error.message || String(error) };
+        const status = await this.refreshLocalStatus();
+        return { ...status, ok: false, error: this.localProgress.error };
       }
-      const completed = await this.localSpace.completeOlderSpace({ startBrain: process.platform === "linux" });
-      return { ...(await this.refreshLocalStatus()), created, upgraded: completed.upgraded, brain: completed.brain };
+    });
+    ipcMain.handle("cora:local-stop", async () => {
+      this.localProgress = { busy: true, step: "Stopping local space…", error: "" };
+      this.broadcastState();
+      try {
+        await this.localSpace.stop();
+        this.localProgress = { busy: false, step: "", error: "" };
+      } catch (error) {
+        this.localProgress = { busy: false, step: "", error: error.message || String(error) };
+      }
+      return this.refreshLocalStatus();
+    });
+    ipcMain.handle("cora:local-open", async () => {
+      const status = await this.refreshLocalStatus();
+      const url = `http://127.0.0.1:${status.port}`;
+      if (!CUSTOM_DATA_DIR) shell.openExternal(url).catch(() => {});
+      return { ok: true, url };
     });
     ipcMain.handle("cora:quit", () => { app.quit(); return { ok: true }; });
   }

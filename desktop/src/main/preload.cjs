@@ -26,10 +26,13 @@ contextBridge.exposeInMainWorld("coraDesktop", {
   browserBack: () => ipcRenderer.invoke("cora:browser-back"),
   browserReload: () => ipcRenderer.invoke("cora:browser-reload"),
   checkUpdate: () => ipcRenderer.invoke("cora:check-update"),
+  installUpdate: () => ipcRenderer.invoke("cora:install-update"),
   dismissUpdate: () => ipcRenderer.invoke("cora:dismiss-update"),
   openExternal: (url) => ipcRenderer.invoke("cora:open-external", url),
   openMainWindow: (mode) => ipcRenderer.invoke("cora:open-main", mode),
   localSpaceStatus: () => ipcRenderer.invoke("cora:local-status"),
   localSpaceCreate: () => ipcRenderer.invoke("cora:local-create"),
+  localSpaceStop: () => ipcRenderer.invoke("cora:local-stop"),
+  localSpaceOpen: () => ipcRenderer.invoke("cora:local-open"),
   quitApp: () => ipcRenderer.invoke("cora:quit"),
 });

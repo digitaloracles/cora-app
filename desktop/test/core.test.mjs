@@ -8,8 +8,10 @@ import { fileURLToPath } from "node:url";
 import { buildHeatmap, decodeServerEvent, decodeSnapshot, formatTokens, quotaLevel } from "../src/core/models.mjs";
 import { authorizeURL, isLoopback, newState, normalizeOrigin, panelChallenge, parseConnectLink, parseSessionCookie } from "../src/core/pairing.mjs";
 import { SpaceStorage } from "../src/core/storage.mjs";
-import { compareVersions, decodeRelease, parseSha256Sums, parseVersion, selectPlatformAsset, verifySha256 } from "../src/core/updates.mjs";
-import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, brainRunArgs, brainURL, ensureSpaceEnv, formatEnvFile, parseBrainAccess, parseEnvFile, systemdUnit, wslBootstrapScript } from "../src/core/local-space.mjs";
+import http from "node:http";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { compareVersions, decodeRelease, downloadAndVerifyUpdate, installVerifiedUpdate, parseSha256Sums, parseVersion, selectChecksumsAsset, selectPlatformAsset, verifySha256 } from "../src/core/updates.mjs";
+import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, brainRunArgs, brainURL, ensureSpaceEnv, formatEnvFile, parseBrainAccess, parseEnvFile, resolveBundledServerDir, systemdUnit, windowsPathToWslPath, wslBootstrapScript } from "../src/core/local-space.mjs";
 import { normalizeBrowserAddress, plainJson, sanitizeAgentColor } from "../src/main/page-bridge.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -169,4 +171,133 @@ test("PageBridge helpers normalize addresses, agent colors and plain JSON values
   assert.equal(normalizeBrowserAddress("127.0.0.1:8080/test"), "http://127.0.0.1:8080/test");
   assert.equal(normalizeBrowserAddress("example.com"), "https://example.com");
   assert.deepEqual(plainJson({ a: 1, b: [true, null, "x"] }), { a: 1, b: [true, null, "x"] });
+});
+
+test("downloadAndVerifyUpdate enforces downgrade protection, platform SHA256SUMS verification, and atomic AppImage replace", async () => {
+  const payload = Buffer.from("#!/bin/sh\necho cora-0.4.0\n");
+  const goodSha = createHash("sha256").update(payload).digest("hex");
+  let serveCorrupt = false;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/SHA256SUMS-linux.txt") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(`${goodSha}  Cora-linux-x64.AppImage\n`);
+      return;
+    }
+    if (req.url === "/Cora-linux-x64.AppImage") {
+      res.writeHead(200);
+      res.end(serveCorrupt ? Buffer.from("tampered-bytes") : payload);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const work = mkdtempSync(join(tmpdir(), "cora-upd-test-"));
+  try {
+    const assets = [
+      { name: "SHA256SUMS-android.txt", browser_download_url: `${base}/SHA256SUMS-android.txt` },
+      { name: "SHA256SUMS-linux.txt", browser_download_url: `${base}/SHA256SUMS-linux.txt` },
+      { name: "SHA256SUMS-windows.txt", browser_download_url: `${base}/SHA256SUMS-windows.txt` },
+      { name: "Cora-linux-x64.AppImage", browser_download_url: `${base}/Cora-linux-x64.AppImage`, size: payload.length },
+      { name: "Cora-windows-x64.exe", browser_download_url: `${base}/Cora-windows-x64.exe`, size: payload.length },
+    ];
+    assert.equal(selectChecksumsAsset(assets, "linux")?.name, "SHA256SUMS-linux.txt");
+    assert.equal(selectChecksumsAsset(assets, "win32")?.name, "SHA256SUMS-windows.txt");
+
+    const release = decodeRelease({ tag_name: "v0.4.0", html_url: `${base}/rel`, assets }, { platform: "linux", arch: "x64" });
+
+    // Downgrade & same-version must be rejected
+    await assert.rejects(() => downloadAndVerifyUpdate({ currentVersion: "0.4.0", release, destDir: work }), /downgrade protection/i);
+    await assert.rejects(() => downloadAndVerifyUpdate({ currentVersion: "0.5.0", release, destDir: work }), /downgrade protection/i);
+
+    // Missing checksums must be rejected
+    await assert.rejects(() => downloadAndVerifyUpdate({ currentVersion: "0.0.1", release: { ...release, checksumsUrl: null }, destDir: work }), /SHA256SUMS/);
+
+    // Corrupt binary must be rejected and partial file deleted
+    serveCorrupt = true;
+    await assert.rejects(() => downloadAndVerifyUpdate({ currentVersion: "0.0.1", release, destDir: work }), /SHA-256 verification failed/);
+    assert.equal(existsSync(join(work, "Cora-linux-x64.AppImage.part")), false);
+
+    // Valid binary passes and atomically replaces APPIMAGE
+    serveCorrupt = false;
+    const verified = await downloadAndVerifyUpdate({ currentVersion: "0.0.1", release, destDir: work });
+    assert.equal(verified.sha256, goodSha);
+    assert.equal(existsSync(verified.filePath), true);
+
+    const fakeAppImage = join(work, "live.AppImage");
+    writeFileSync(fakeAppImage, "old-version");
+    const installed = installVerifiedUpdate({
+      filePath: verified.filePath,
+      platform: "linux",
+      env: { APPIMAGE: fakeAppImage },
+      dryRun: true,
+    });
+    assert.equal(installed.mode, "appimage-replace");
+    assert.equal(readFileSync(fakeAppImage, "utf8"), payload.toString("utf8"));
+  } finally {
+    server.close();
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("LocalSpaceManager resolves bundled server dir, supports ELECTRON_RUN_AS_NODE systemd unit, and executes Windows WSL2 bootstrap", async () => {
+  const work = mkdtempSync(join(tmpdir(), "cora-win-wsl-"));
+  try {
+    const resDir = join(work, "resources");
+    mkdirSync(join(resDir, "server", "src"), { recursive: true });
+    writeFileSync(join(resDir, "server", "src", "main.js"), "// stub");
+    assert.equal(resolveBundledServerDir({ resourcesPath: resDir, env: {} }), join(resDir, "server"));
+
+    const unit = systemdUnit({
+      nodeBin: "/opt/Cora/cora",
+      serverEntry: "/opt/Cora/resources/server/src/main.js",
+      envFile: "/tmp/env",
+      workDir: "/opt/Cora/resources/server",
+      extraEnv: { ELECTRON_RUN_AS_NODE: "1" },
+    });
+    assert.match(unit, /Environment=ELECTRON_RUN_AS_NODE=1/);
+
+    assert.equal(windowsPathToWslPath("C:\\Program Files\\Cora\\resources\\server"), "/mnt/c/Program Files/Cora/resources/server");
+
+    // Windows WSL2 createAndStart with stubbed wsl.exe and /healthz
+    const calls = [];
+    const stubExec = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (cmd === "wsl.exe" && args[0] === "--status") return { stdout: "Default Version: 2\n" };
+      if (cmd === "wsl.exe" && args[0] === "-l") return { stdout: "cora-local\nUbuntu\n" };
+      if (cmd === "wsl.exe" && args[0] === "-d") return { stdout: "" };
+      throw new Error(`unexpected exec: ${cmd} ${args.join(" ")}`);
+    };
+    const stubFetch = async (url) => {
+      if (url.endsWith("/healthz")) return { ok: true, text: async () => "ok" };
+      return { ok: false, status: 404, text: async () => "" };
+    };
+    const winMgr = new LocalSpaceManager({
+      root: join(work, "local"),
+      platform: "win32",
+      resourcesPath: resDir,
+      exec: stubExec,
+      fetchImpl: stubFetch,
+      env: {},
+    });
+    const res = await winMgr.createAndStart({ port: 14379 });
+    assert.equal(res.running, true);
+    assert.equal(res.distro, "cora-local");
+    assert.equal(existsSync(res.bootstrapScriptPath), true);
+    assert.ok(calls.some((c) => c[0] === "wsl.exe" && c[1] === "-d" && c[2] === "cora-local" && c.join(" ").includes("bootstrap-wsl.sh")));
+
+    // When WSL2 is missing, fail with actionable error
+    const missingWslMgr = new LocalSpaceManager({
+      root: join(work, "local2"),
+      platform: "win32",
+      resourcesPath: resDir,
+      exec: async () => { throw new Error("wsl.exe not found"); },
+      fetchImpl: stubFetch,
+      env: {},
+    });
+    await assert.rejects(() => missingWslMgr.createAndStart({ port: 14380 }), /wsl --install/i);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });
