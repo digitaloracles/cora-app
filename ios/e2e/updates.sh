@@ -45,6 +45,8 @@ for _ in $(seq 1 90); do [ -s "$OUT/space/verifier.txt" ] && break; sleep 1; don
 build_of() { grep -o "MARK $1.*build [0-9a-f]*" "$LOG" | tail -1 | grep -o '[0-9a-f]*$'; }
 FIRST=$(build_of "space ready")
 LANG_ARGS=(-AppleLanguages "(it)" -AppleLocale it_IT)
+# Nobody answers the notification permission alert here, and while it is up the scene stays inactive (Debug builds only).
+export SIMCTL_CHILD_CORA_TEST_NO_NOTIFICATIONS=1
 
 mark 1 "pair, the panel opens with its session"
 xcrun simctl install "$DEVICE" "$OLD"

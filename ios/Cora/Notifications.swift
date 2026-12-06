@@ -20,6 +20,10 @@ final class Notices: NSObject, ObservableObject, UNUserNotificationCenterDelegat
     }
 
     func ask() {
+        #if DEBUG
+        // The update checks run without anyone to answer the permission alert, which would keep the scene inactive.
+        if ProcessInfo.processInfo.environment["CORA_TEST_NO_NOTIFICATIONS"] == "1" { return }
+        #endif
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             guard granted else { return }

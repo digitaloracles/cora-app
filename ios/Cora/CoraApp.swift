@@ -21,7 +21,7 @@ struct CoraApp: App {
                     notices.ask()
                     if let token = notices.token { spaces.registerPush(token, environment: notices.environment) }
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { _, phase in
                     switch phase {
                     case .active:
                         spaces.startAll()
