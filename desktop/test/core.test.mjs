@@ -10,8 +10,8 @@ import { authorizeURL, isLoopback, newState, normalizeOrigin, panelChallenge, pa
 import { SpaceStorage } from "../src/core/storage.mjs";
 import http from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { compareVersions, decodeRelease, downloadAndVerifyUpdate, installVerifiedUpdate, parseSha256Sums, parseVersion, selectChecksumsAsset, selectPlatformAsset, verifySha256 } from "../src/core/updates.mjs";
-import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, brainRunArgs, brainURL, ensureSpaceEnv, formatEnvFile, parseBrainAccess, parseEnvFile, resolveBundledServerDir, systemdUnit, windowsPathToWslPath, wslBootstrapScript } from "../src/core/local-space.mjs";
+import { compareVersions, decodeRelease, detectLinuxInstallKind, downloadAndVerifyUpdate, installVerifiedUpdate, parseSha256Sums, parseVersion, selectChecksumsAsset, selectPlatformAsset, verifySha256 } from "../src/core/updates.mjs";
+import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, brainRunArgs, brainURL, checkSystemdUnitStatus, downloadVerifiedWslRootfs, ensureSpaceEnv, formatEnvFile, inspectDockerResources, parseBrainAccess, parseEnvFile, resolveBundledServerDir, systemdUnit, windowsPathToWslPath, wslBootstrapScript } from "../src/core/local-space.mjs";
 import { normalizeBrowserAddress, plainJson, sanitizeAgentColor } from "../src/main/page-bridge.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -241,8 +241,135 @@ test("downloadAndVerifyUpdate enforces downgrade protection, platform SHA256SUMS
   }
 });
 
-test("LocalSpaceManager resolves bundled server dir, supports ELECTRON_RUN_AS_NODE systemd unit, and executes Windows WSL2 bootstrap", async () => {
+test("Linux updater selects .deb for deb installations and .AppImage for AppImage installations", async () => {
+  assert.equal(detectLinuxInstallKind({ env: { APPIMAGE: "/home/u/Cora.AppImage" }, execPath: "/tmp/.mount_Cora/cora" }), "appimage");
+  assert.equal(detectLinuxInstallKind({ env: {}, execPath: "/opt/Cora/cora" }), "deb");
+  assert.equal(detectLinuxInstallKind({ env: { CORA_INSTALL_KIND: "deb" }, execPath: "/tmp/electron" }), "deb");
+
+  const debBytes = Buffer.from("!<arch>\ndebian-binary\n");
+  const appImgBytes = Buffer.from("#!/bin/sh\necho appimage\n");
+  const debSha = createHash("sha256").update(debBytes).digest("hex");
+  const appImgSha = createHash("sha256").update(appImgBytes).digest("hex");
+
+  const server = http.createServer((req, res) => {
+    if (req.url === "/SHA256SUMS-linux.txt") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(`${appImgSha}  Cora-linux-x86_64.AppImage\n${debSha}  Cora-linux-amd64.deb\n`);
+      return;
+    }
+    if (req.url === "/Cora-linux-amd64.deb") { res.writeHead(200); res.end(debBytes); return; }
+    if (req.url === "/Cora-linux-x86_64.AppImage") { res.writeHead(200); res.end(appImgBytes); return; }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const work = mkdtempSync(join(tmpdir(), "cora-deb-upd-"));
+  try {
+    const assets = [
+      { name: "SHA256SUMS-linux.txt", browser_download_url: `${base}/SHA256SUMS-linux.txt` },
+      { name: "Cora-linux-x86_64.AppImage", browser_download_url: `${base}/Cora-linux-x86_64.AppImage`, size: appImgBytes.length },
+      { name: "Cora-linux-amd64.deb", browser_download_url: `${base}/Cora-linux-amd64.deb`, size: debBytes.length },
+    ];
+    assert.equal(selectPlatformAsset(assets, "linux", "x64", { installKind: "deb" })?.name, "Cora-linux-amd64.deb");
+    assert.equal(selectPlatformAsset(assets, "linux", "x64", { installKind: "appimage" })?.name, "Cora-linux-x86_64.AppImage");
+
+    const debRel = decodeRelease({ tag_name: "v0.4.0", html_url: `${base}/rel`, assets }, { platform: "linux", arch: "x64", installKind: "deb" });
+    assert.equal(debRel.asset.name, "Cora-linux-amd64.deb");
+    const verified = await downloadAndVerifyUpdate({ currentVersion: "0.3.10", release: debRel, destDir: work });
+    assert.equal(verified.assetName, "Cora-linux-amd64.deb");
+    assert.equal(verified.sha256, debSha);
+
+    let opened = null;
+    const installed = installVerifiedUpdate({
+      filePath: verified.filePath,
+      platform: "linux",
+      env: {},
+      dryRun: false,
+      spawnImpl: (cmd, args) => { opened = [cmd, ...args]; return { unref() {} }; },
+    });
+    assert.equal(installed.mode, "deb-package-open");
+    assert.deepEqual(opened, ["xdg-open", verified.filePath]);
+  } finally {
+    server.close();
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("Linux status distinguishes systemd active vs detached running and reports Brain DB and Agent Box state", async () => {
+  const work = mkdtempSync(join(tmpdir(), "cora-sysd-status-"));
+  const xdg = join(work, "xdg");
+  const unitDir = join(xdg, "systemd", "user");
+  mkdirSync(unitDir, { recursive: true });
+  const unitFile = join(unitDir, "cora-local.service");
+  writeFileSync(unitFile, "[Unit]\nDescription=Cora\n");
+  try {
+    const activeStatus = await checkSystemdUnitStatus(async (_cmd, args) => {
+      if (args.includes("is-active")) return { stdout: "active\n" };
+      if (args.includes("is-enabled")) return { stdout: "enabled\n" };
+      return { stdout: "" };
+    }, unitFile);
+    assert.deepEqual(activeStatus, { installed: true, active: true, enabled: true, available: true });
+
+    const detachedStatus = await checkSystemdUnitStatus(async () => {
+      const err = new Error("Failed to connect to bus: No medium found");
+      throw err;
+    }, unitFile);
+    assert.deepEqual(detachedStatus, { installed: true, active: false, enabled: false, available: false });
+
+    const dockerRes = await inspectDockerResources(async (_cmd, args) => {
+      if (args[0] === "inspect") return { stdout: "true\n" };
+      if (args[0] === "image") return { stdout: "6c7143b2334dcf9c\n" };
+      throw new Error("unexpected");
+    });
+    assert.deepEqual(dockerRes, { brainExists: true, brainRunning: true, boxReady: true, boxHash: "6c7143b2334dcf9c" });
+
+    const mgr = new LocalSpaceManager({
+      root: join(work, "local"),
+      platform: "linux",
+      env: { XDG_CONFIG_HOME: xdg },
+      exec: async (cmd, args) => {
+        if (cmd === "docker" && args[0] === "info") return { stdout: "27.5.1\n" };
+        if (cmd === "docker" && args[0] === "inspect") return { stdout: "true\n" };
+        if (cmd === "docker" && args[0] === "image") return { stdout: "6c7143b2334dcf9c\n" };
+        if (cmd === "systemctl") throw new Error("Failed to connect to bus");
+        throw new Error("not installed");
+      },
+      fetchImpl: async (url) => (url.endsWith("/healthz") ? { ok: true, text: async () => "ok" } : { ok: false }),
+    });
+    const st = await mgr.status();
+    assert.equal(st.running, true);
+    assert.equal(st.unitInstalled, true);
+    assert.equal(st.systemd.active, false);
+    assert.equal(st.systemd.available, false);
+    assert.equal(st.serviceMode, "detached");
+    assert.equal(st.brain.running, true);
+    assert.equal(st.box.ready, true);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("LocalSpaceManager resolves bundled server, auto-imports verified Ubuntu WSL2 rootfs, provisions Node 22 in bootstrap script, and manages Windows lifecycle", async () => {
   const work = mkdtempSync(join(tmpdir(), "cora-win-wsl-"));
+  const rootfsPayload = Buffer.from("fake-ubuntu-24.04-wsl-rootfs-tar-gz");
+  const rootfsSha = createHash("sha256").update(rootfsPayload).digest("hex");
+  let corruptRootfs = false;
+  const rootfsServer = http.createServer((req, res) => {
+    if (req.url === "/SHA256SUMS") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(`${rootfsSha}  ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz\n${rootfsSha}  ubuntu-noble-wsl-arm64-24.04lts.rootfs.tar.gz\n`);
+      return;
+    }
+    if (req.url?.endsWith(".rootfs.tar.gz")) {
+      res.writeHead(200);
+      res.end(corruptRootfs ? Buffer.from("tampered") : rootfsPayload);
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => rootfsServer.listen(0, "127.0.0.1", r));
+  const rootfsBase = `http://127.0.0.1:${rootfsServer.address().port}`;
+
   try {
     const resDir = join(work, "resources");
     mkdirSync(join(resDir, "server", "src"), { recursive: true });
@@ -257,35 +384,81 @@ test("LocalSpaceManager resolves bundled server dir, supports ELECTRON_RUN_AS_NO
       extraEnv: { ELECTRON_RUN_AS_NODE: "1" },
     });
     assert.match(unit, /Environment=ELECTRON_RUN_AS_NODE=1/);
-
     assert.equal(windowsPathToWslPath("C:\\Program Files\\Cora\\resources\\server"), "/mnt/c/Program Files/Cora/resources/server");
 
-    // Windows WSL2 createAndStart with stubbed wsl.exe and /healthz
-    const calls = [];
+    // Verify corrupt Ubuntu WSL2 rootfs is rejected
+    corruptRootfs = true;
+    await assert.rejects(
+      () => downloadVerifiedWslRootfs({ destDir: join(work, "bad-cache"), baseUrl: rootfsBase }),
+      /SHA-256 verification failed/,
+    );
+    corruptRootfs = false;
+
+    // Windows WSL2 createAndStart with NO pre-existing distro: must auto-download verified Ubuntu rootfs, import cora-local, launch detached wsl.exe, and stop cleanly
+    const execCalls = [];
+    const spawnCalls = [];
+    let imported = false;
     const stubExec = async (cmd, args) => {
-      calls.push([cmd, ...args]);
+      execCalls.push([cmd, ...args]);
       if (cmd === "wsl.exe" && args[0] === "--status") return { stdout: "Default Version: 2\n" };
-      if (cmd === "wsl.exe" && args[0] === "-l") return { stdout: "cora-local\nUbuntu\n" };
-      if (cmd === "wsl.exe" && args[0] === "-d") return { stdout: "" };
+      if (cmd === "wsl.exe" && args[0] === "-l") return { stdout: imported ? "cora-local\n" : "" };
+      if (cmd === "wsl.exe" && args[0] === "--import") { imported = true; return { stdout: "" }; }
+      if (cmd === "wsl.exe" && args[0] === "-d") return { stdout: "node_version=v22.23.5\nis_root=1\n" };
       throw new Error(`unexpected exec: ${cmd} ${args.join(" ")}`);
     };
-    const stubFetch = async (url) => {
-      if (url.endsWith("/healthz")) return { ok: true, text: async () => "ok" };
-      return { ok: false, status: 404, text: async () => "" };
+    const stubSpawn = (cmd, args, opts) => {
+      spawnCalls.push({ cmd, args, opts });
+      return { pid: 999999, unref() {} };
     };
+    const stubFetch = async (url, opts) => {
+      if (url.endsWith("/healthz")) return { ok: true, text: async () => "ok" };
+      return fetch(url, opts);
+    };
+
     const winMgr = new LocalSpaceManager({
       root: join(work, "local"),
       platform: "win32",
       resourcesPath: resDir,
       exec: stubExec,
+      spawnImpl: stubSpawn,
       fetchImpl: stubFetch,
-      env: {},
+      env: { CORA_WSL_ROOTFS_BASE: rootfsBase, CORA_WSL_START_TIMEOUT_MS: "5000" },
     });
     const res = await winMgr.createAndStart({ port: 14379 });
     assert.equal(res.running, true);
+    assert.equal(res.importedDistro, true);
     assert.equal(res.distro, "cora-local");
     assert.equal(existsSync(res.bootstrapScriptPath), true);
-    assert.ok(calls.some((c) => c[0] === "wsl.exe" && c[1] === "-d" && c[2] === "cora-local" && c.join(" ").includes("bootstrap-wsl.sh")));
+    assert.ok(execCalls.some((c) => c[0] === "wsl.exe" && c[1] === "--import" && c[2] === "cora-local" && c.includes("--version") && c.includes("2")));
+    assert.equal(spawnCalls.length, 1);
+    assert.equal(spawnCalls[0].cmd, "wsl.exe");
+    assert.equal(spawnCalls[0].opts.detached, true);
+    assert.equal(spawnCalls[0].opts.windowsHide, true);
+    assert.ok(spawnCalls[0].args.includes("cora-local"));
+    assert.ok(spawnCalls[0].args.join(" ").includes("bootstrap-wsl.sh"));
+
+    const script = readFileSync(res.bootstrapScriptPath, "utf8");
+    assert.match(script, /ensure_node/);
+    assert.match(script, /SHASUMS256.txt/);
+    assert.match(script, /ensure_docker/);
+    assert.match(script, /WIN_ENV_FILE=/);
+    assert.match(script, /server.pid/);
+
+    // Verify older-space upgrade on Windows preserves secrets and syncs to WSL2
+    const envBefore = winMgr.readEnv();
+    const older = { ...envBefore };
+    delete older.VAPID_KEY;
+    delete older.BRAIN_DATABASE_URL;
+    winMgr.writeEnv(older);
+    const upg = await winMgr.completeOlderSpace({ startBrain: false });
+    assert.equal(upg.upgraded, true);
+    assert.equal(upg.env.CORA_ADMIN_PASSWORD, envBefore.CORA_ADMIN_PASSWORD);
+    assert.equal(upg.env.CORA_SESSION_KEY, envBefore.CORA_SESSION_KEY);
+    assert.ok(upg.env.VAPID_KEY && upg.env.BRAIN_DATABASE_URL);
+
+    // Verify stop kills server inside cora-local
+    await winMgr.stop();
+    assert.ok(execCalls.some((c) => c[0] === "wsl.exe" && c[1] === "-d" && c[2] === "cora-local" && c.join(" ").includes("server.pid")));
 
     // When WSL2 is missing, fail with actionable error
     const missingWslMgr = new LocalSpaceManager({
@@ -298,6 +471,7 @@ test("LocalSpaceManager resolves bundled server dir, supports ELECTRON_RUN_AS_NO
     });
     await assert.rejects(() => missingWslMgr.createAndStart({ port: 14380 }), /wsl --install/i);
   } finally {
+    rootfsServer.close();
     rmSync(work, { recursive: true, force: true });
   }
 });

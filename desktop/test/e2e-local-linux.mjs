@@ -6,7 +6,18 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron } from "playwright";
-import { BRAIN_CONTAINER, LocalSpaceManager, checkDockerReady, firstFreePort, parseBrainAccess, SYSTEMD_SERVICE } from "../src/core/local-space.mjs";
+import {
+  BOX_IMAGE,
+  BRAIN_CONTAINER,
+  BRAIN_DATABASE,
+  BRAIN_USER,
+  LocalSpaceManager,
+  checkDockerReady,
+  computeBoxHash,
+  firstFreePort,
+  parseBrainAccess,
+  SYSTEMD_SERVICE,
+} from "../src/core/local-space.mjs";
 
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -67,19 +78,23 @@ try {
   });
 
   const packagedBin = join(DESKTOP_DIR, "dist", "linux-unpacked", "cora");
-  const bundledMain = join(DESKTOP_DIR, "dist", "linux-unpacked", "resources", "server", "src", "main.js");
+  const bundledServerDir = join(DESKTOP_DIR, "dist", "linux-unpacked", "resources", "server");
+  const bundledMain = join(bundledServerDir, "src", "main.js");
   assert.equal(existsSync(packagedBin), true, `Packaged Linux binary exists at ${packagedBin}`);
   assert.equal(existsSync(bundledMain), true, `Bundled Cora server exists inside package at ${bundledMain}`);
-  assert.equal(existsSync(join(DESKTOP_DIR, "dist", "linux-unpacked", "resources", "server", "node_modules")), true, "Bundled Cora server includes node_modules");
-  console.log(`[local-e2e] Verified packaged app & bundled server: ${bundledMain}`);
+  assert.equal(existsSync(join(bundledServerDir, "node_modules")), true, "Bundled Cora server includes node_modules");
+  const expectedBoxHash = computeBoxHash(join(bundledServerDir, "box"));
+  assert.ok(expectedBoxHash, "Bundled Cora server includes box/ directory with valid hash");
+  console.log(`[local-e2e] Verified packaged app & bundled server (box hash ${expectedBoxHash}): ${bundledMain}`);
 
   // 2. Launch the PACKAGED app with NO CORA_SERVER_SRC in env — it must discover its own resources/server!
   const cleanEnv = { ...process.env };
   delete cleanEnv.CORA_SERVER_SRC;
+  delete cleanEnv.CORA_SKIP_BOX_BUILD;
+  delete cleanEnv.CORA_SKIP_BRAIN_DOCKER;
   cleanEnv.CORA_LOCAL_ROOT = localRoot;
   cleanEnv.CORA_LOCAL_PORT = String(port);
   cleanEnv.CORA_BRAIN_PORT = String(brainPort);
-  cleanEnv.CORA_SKIP_BOX_BUILD = "1";
   cleanEnv.XDG_CONFIG_HOME = xdgConfig;
   cleanEnv.CORA_LOCALE = "en";
   cleanEnv.ELECTRON_DISABLE_SECURITY_WARNINGS = "1";
@@ -97,7 +112,7 @@ try {
   assert.ok(bodyBefore.includes("Bundled"), `Packaged app must detect its bundled server, got: ${bodyBefore}`);
 
   // 3. Click "Create local space" in the real UI — NO test-spawned server!
-  console.log("[local-e2e] Clicking Create local space inside packaged app...");
+  console.log("[local-e2e] Clicking Create local space inside packaged app (including cora-brain-db + cora-box)...");
   await win.click("#local-create-btn");
 
   // Wait for UI to transition to Running (127.0.0.1:<port>)
@@ -109,10 +124,28 @@ try {
       return status.includes(`Running (127.0.0.1:${expectedPort})`);
     },
     port,
-    { timeout: 120000 },
+    { timeout: 600000 },
   );
   await win.screenshot({ path: join(outDir, "local-space-running.png") });
   console.log(`[local-e2e] Packaged app UI transitioned to Running (127.0.0.1:${port})`);
+
+  // 3b. Verify accurate UI reporting for systemd vs detached, Brain DB, and Agent Box
+  const serviceText = (await win.locator("#local-unit-status").innerText()).trim();
+  assert.ok(
+    serviceText === "Active (systemd)" || serviceText === "Running (detached)",
+    `Service status must honestly report active systemd or detached mode, got: ${serviceText}`,
+  );
+  assert.equal((await win.locator("#local-brain-status").innerText()).trim(), "Running", "UI must show Brain DB Running");
+  assert.equal((await win.locator("#local-box-status").innerText()).trim(), "Ready", "UI must show Agent Box Ready");
+  console.log(`[local-e2e] UI status verified: service=${serviceText}, brain=Running, box=Ready`);
+
+  // 3c. Verify Docker cora-brain-db container is running & accepts pg_isready, and cora-box:latest matches expected hash
+  const brainRunning = (await execFileAsync("docker", ["inspect", "-f", "{{.State.Running}}", BRAIN_CONTAINER])).stdout.trim();
+  assert.equal(brainRunning, "true", "cora-brain-db container must be running");
+  await execFileAsync("docker", ["exec", BRAIN_CONTAINER, "pg_isready", "-U", BRAIN_USER, "-d", BRAIN_DATABASE]);
+  const actualBoxHash = (await execFileAsync("docker", ["image", "inspect", "-f", '{{index .Config.Labels "cora.box"}}', BOX_IMAGE])).stdout.trim();
+  assert.equal(actualBoxHash, expectedBoxHash, `cora-box:latest label (${actualBoxHash}) must match bundled box hash (${expectedBoxHash})`);
+  console.log(`[local-e2e] Verified Docker cora-brain-db (pg_isready OK) and cora-box:latest (${actualBoxHash})`);
 
   // 4. Verify systemd user unit was written by the app pointing to bundled resources/server/src/main.js
   const unitPath = join(xdgConfig, "systemd", "user", SYSTEMD_SERVICE);

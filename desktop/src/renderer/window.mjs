@@ -409,27 +409,72 @@ function renderLocalView(pane) {
   const isWin = state.platform === "win32";
   const engines = ls?.engines || {};
   const statusLabel = ls?.running
-    ? `Running (127.0.0.1:${ls.port})`
-    : (ls?.exists ? "Configured (stopped)" : "Not created");
+    ? tr("localRunning", { port: ls.port })
+    : (ls?.exists ? tr("localConfiguredStopped") : tr("localNotCreated"));
   const primaryLabel = ls?.running
     ? tr("openLocalPanel")
     : (ls?.exists ? tr("startLocalSpace") : tr("setupLocalSpace"));
+
+  const linuxServiceLabel = ls?.systemd?.active
+    ? tr("localServiceSystemdActive")
+    : (ls?.running
+      ? tr("localServiceDetached")
+      : (ls?.unitInstalled ? tr("localServiceInstalledStopped") : tr("localServiceNotInstalled")));
+
+  const linuxBrainLabel = ls?.docker?.ready
+    ? (ls?.brain?.running ? tr("localBrainRunning") : tr("localBrainStopped"))
+    : tr("localDockerRequired");
+
+  const linuxBoxLabel = ls?.docker?.ready
+    ? (ls?.box?.ready ? tr("localBoxReady") : tr("localBoxNotBuilt"))
+    : tr("localDockerRequired");
+
+  const winWslLabel = ls?.wsl?.ready
+    ? (ls.wsl.hasCoraDistro ? tr("localWslCoraReady") : tr("localWslAutoImport"))
+    : tr("localWslRequired");
+
+  const winNodeLabel = ls?.wsl?.nodeReady
+    ? tr("localWslNodeReady", { version: ls.wsl.nodeVersion })
+    : (ls?.wsl?.ready ? tr("localWslNodeAuto") : tr("localWslRequiresWsl"));
+
+  const winDockerLabel = ls?.wsl?.dockerReady
+    ? `Docker ${ls.wsl.dockerVersion} · ${ls.wsl.brainRunning ? tr("localBrainRunning") : tr("localBrainStopped")}`
+    : (ls?.wsl?.ready
+      ? ((!ls.wsl.targetDistro || ls.wsl.hasCoraDistro || ls.wsl.isRoot) ? tr("localWslDockerAuto") : tr("localWslDockerOptional"))
+      : tr("localWslRequiresWsl"));
+
+  const cardsHtml = isWin
+    ? `
+      <div class="card"><div class="small muted">${esc(tr("localStatusLabel"))}</div><strong id="local-status-value">${esc(statusLabel)}</strong></div>
+      <div class="card"><div class="small muted">WSL2</div><strong id="local-wsl-status">${esc(winWslLabel)}</strong></div>
+      <div class="card"><div class="small muted">${esc(tr("localRuntimeLabel"))}</div><strong id="local-node-status">${esc(winNodeLabel)}</strong></div>
+      <div class="card"><div class="small muted">${esc(tr("localDockerBrainLabel"))}</div><strong id="local-brain-status">${esc(winDockerLabel)}</strong></div>
+      <div class="card"><div class="small muted">${esc(tr("localServerLabel"))}</div><strong>${esc(ls?.serverBundled ? tr("localServerBundled") : tr("localServerDownload"))}</strong></div>
+      <div class="card" style="grid-column:span 2"><div class="small muted">${esc(tr("localFolderLabel"))}</div><div class="mono small" style="word-break:break-word;overflow-wrap:anywhere">${esc(ls?.root || "")}</div></div>
+    `
+    : `
+      <div class="card"><div class="small muted">${esc(tr("localStatusLabel"))}</div><strong id="local-status-value">${esc(statusLabel)}</strong></div>
+      <div class="card"><div class="small muted">Docker</div><strong>${esc(ls?.docker?.ready ? `Docker ${ls.docker.version}` : tr("localDockerRequired"))}</strong></div>
+      <div class="card"><div class="small muted">${esc(tr("localServerLabel"))}</div><strong>${esc(ls?.serverBundled ? tr("localServerBundled") : tr("localServerDownload"))}</strong></div>
+      <div class="card"><div class="small muted">${esc(tr("localServiceLabel"))}</div><strong id="local-unit-status">${esc(linuxServiceLabel)}</strong></div>
+      <div class="card"><div class="small muted">${esc(tr("localBrainLabel"))}</div><strong id="local-brain-status">${esc(linuxBrainLabel)}</strong></div>
+      <div class="card"><div class="small muted">${esc(tr("localBoxLabel"))}</div><strong id="local-box-status">${esc(linuxBoxLabel)}</strong></div>
+      <div class="card" style="grid-column:span 2"><div class="small muted">${esc(tr("localFolderLabel"))}</div><div class="mono small" style="word-break:break-word;overflow-wrap:anywhere">${esc(ls?.root || "")}</div></div>
+    `;
+
   pane.innerHTML = `
     <div class="page-pad">
       <div class="card" style="display:flex;flex-direction:column;gap:10px">
         <h2 style="margin:0;font-size:18px">${esc(isWin ? tr("localWinTitle") : tr("localLinuxTitle"))}</h2>
         <div class="small muted">${esc(isWin ? tr("localWinSubtitle") : tr("localLinuxSubtitle"))}</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:4px">
-          <div class="card"><div class="small muted">Status</div><strong id="local-status-value">${esc(statusLabel)}</strong></div>
-          <div class="card"><div class="small muted">${isWin ? "WSL2" : "Docker"}</div><strong>${isWin ? (ls?.wsl?.ready ? (ls.wsl.hasCoraDistro ? "cora-local ready" : "WSL2 ready") : "WSL2 required") : (ls?.docker?.ready ? "Docker " + ls.docker.version : "Docker required")}</strong></div>
-          <div class="card"><div class="small muted">Server</div><strong>${ls?.serverBundled ? "Bundled" : "Download on setup"}</strong></div>
-          ${!isWin ? `<div class="card"><div class="small muted">systemd unit</div><strong id="local-unit-status">${ls?.unitInstalled ? "Installed" : "Not installed"}</strong></div>` : ""}
-          <div class="card"><div class="small muted">Folder</div><div class="mono small" style="word-break:break-all">${esc(ls?.root || "")}</div></div>
+          ${cardsHtml}
         </div>
+        ${isWin && ls?.wsl && !ls.wsl.ready ? `<div class="card small" id="local-prereq-hint" style="border-color:var(--level-warning);color:var(--text)">${esc(tr("localWslPrereqHint"))}</div>` : ""}
         <div class="card">
-          <div class="section-label">Detected agent engines</div>
+          <div class="section-label">${esc(tr("localEnginesLabel"))}</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
-            ${Object.entries(engines).map(([name, path]) => `<span class="badge">${esc(name)}: ${path ? "ready" : "not installed"}</span>`).join("")}
+            ${Object.entries(engines).map(([name, path]) => `<span class="badge">${esc(name)}: ${esc(path ? tr("localEngineReady") : tr("localEngineMissing"))}</span>`).join("")}
           </div>
         </div>
         ${prog.busy ? `<div class="small" id="local-progress-msg" style="color:var(--accent)">${esc(prog.step || "Working…")}</div>` : ""}
@@ -449,7 +494,6 @@ function renderLocalView(pane) {
   $("local-stop-btn")?.addEventListener("click", () => window.coraDesktop.localSpaceStop());
   $("local-refresh-btn").addEventListener("click", () => window.coraDesktop.localSpaceStatus());
 }
-
 function renderModal() {
   const root = $("modal-root");
   if (state.unrequested) {

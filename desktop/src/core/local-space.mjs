@@ -1,10 +1,28 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import net from "node:net";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
+import { parseSha256Sums } from "./updates.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -18,6 +36,8 @@ export const BRAIN_DATABASE = "cora_brain";
 export const BOX_IMAGE = "cora-box:latest";
 export const WSL_DISTRO = "cora-local";
 export const SYSTEMD_SERVICE = "cora-local.service";
+export const WSL_UBUNTU_ROOTFS_BASE = "https://cloud-images.ubuntu.com/wsl/releases/24.04/current";
+export const NODE_LINUX_DIST_BASE = "https://nodejs.org/dist/latest-v22.x";
 
 export const ENGINES = ["claude", "codex", "grok", "dsh", "hermes"];
 
@@ -74,6 +94,79 @@ export function computeBoxHash(boxDir) {
     h.update(readFileSync(join(boxDir, name)));
   }
   return h.digest("hex").slice(0, 16);
+}
+
+export async function sha256File(filePath) {
+  const h = createHash("sha256");
+  await new Promise((resolveHash, rejectHash) => {
+    const stream = createReadStream(filePath);
+    stream.on("data", (chunk) => h.update(chunk));
+    stream.on("error", rejectHash);
+    stream.on("end", resolveHash);
+  });
+  return h.digest("hex").toLowerCase();
+}
+
+export async function downloadToFile(url, destPath, { fetchImpl = fetch, timeoutMs = 300000 } = {}) {
+  mkdirSync(join(destPath, ".."), { recursive: true, mode: 0o700 });
+  const partPath = `${destPath}.part`;
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`Download failed for ${url} (HTTP ${res.status})`);
+  const h = createHash("sha256");
+  try {
+    if (res.body && typeof res.body.getReader === "function") {
+      const out = createWriteStream(partPath, { mode: 0o600 });
+      const reader = Readable.fromWeb(res.body);
+      reader.on("data", (chunk) => h.update(chunk));
+      await pipeline(reader, out);
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer());
+      h.update(buf);
+      writeFileSync(partPath, buf, { mode: 0o600 });
+    }
+    renameSync(partPath, destPath);
+    return { filePath: destPath, sha256: h.digest("hex").toLowerCase() };
+  } catch (error) {
+    rmSync(partPath, { force: true });
+    throw error;
+  }
+}
+
+export async function downloadVerifiedWslRootfs({
+  destDir,
+  arch = process.arch,
+  baseUrl = WSL_UBUNTU_ROOTFS_BASE,
+  fetchImpl = fetch,
+  onProgress = () => {},
+} = {}) {
+  const cleanBase = String(baseUrl || WSL_UBUNTU_ROOTFS_BASE).replace(/\/+$/, "");
+  const ubuntuArch = arch === "arm64" ? "arm64" : "amd64";
+  const fileName = `ubuntu-noble-wsl-${ubuntuArch}-24.04lts.rootfs.tar.gz`;
+  mkdirSync(destDir, { recursive: true, mode: 0o700 });
+
+  onProgress("Fetching Ubuntu 24.04 WSL2 checksums…");
+  const sumsRes = await fetchImpl(`${cleanBase}/SHA256SUMS`, { signal: AbortSignal.timeout(30000) });
+  if (!sumsRes.ok) throw new Error(`Could not fetch Ubuntu WSL2 SHA256SUMS (HTTP ${sumsRes.status})`);
+  const sums = parseSha256Sums(await sumsRes.text());
+  const expected = sums.get(fileName);
+  if (!expected) throw new Error(`No SHA-256 entry for ${fileName} in Ubuntu WSL2 SHA256SUMS`);
+
+  const targetPath = join(destDir, fileName);
+  if (existsSync(targetPath)) {
+    const existingHash = await sha256File(targetPath).catch(() => "");
+    if (existingHash === expected) {
+      return { filePath: targetPath, fileName, sha256: expected, cached: true };
+    }
+    rmSync(targetPath, { force: true });
+  }
+
+  onProgress(`Downloading ${fileName}…`);
+  const dl = await downloadToFile(`${cleanBase}/${fileName}`, targetPath, { fetchImpl, timeoutMs: 600000 });
+  if (dl.sha256 !== expected) {
+    rmSync(targetPath, { force: true });
+    throw new Error(`SHA-256 verification failed for ${fileName} (expected ${expected}, got ${dl.sha256})`);
+  }
+  return { filePath: targetPath, fileName, sha256: expected, cached: false };
 }
 
 export function brainURL(password, port = BRAIN_PORT) {
@@ -170,39 +263,263 @@ export function systemdUnit({ nodeBin, serverEntry, envFile, workDir, pathPrefix
   ].filter((line) => line !== null).join("\n");
 }
 
-export function wslBootstrapScript({ serverDir, port = LOCAL_PORT, brainPort = BRAIN_PORT }) {
+function shellSingleQuote(value) {
+  return `'${String(value || "").replace(/'/g, "'\\''")}'`;
+}
+
+export function wslBootstrapScript({
+  serverDir,
+  envFileWsl = "",
+  port = LOCAL_PORT,
+  brainPort = BRAIN_PORT,
+  nodeDistBase = NODE_LINUX_DIST_BASE,
+  skipDockerInstall = false,
+  skipBrainDocker = false,
+  skipBoxBuild = false,
+}) {
+  const qServerDir = shellSingleQuote(serverDir);
+  const qEnvFileWsl = shellSingleQuote(envFileWsl);
+  const qNodeDistBase = shellSingleQuote(String(nodeDistBase || NODE_LINUX_DIST_BASE).replace(/\/+$/, ""));
   return `#!/usr/bin/env bash
 set -euo pipefail
-export CORA_HOME="$HOME/.cora-local/home"
-mkdir -p "$CORA_HOME"
-ENV_FILE="$HOME/.cora-local/env"
-if [ ! -f "$ENV_FILE" ]; then
-  umask 077
-  cat > "$ENV_FILE" <<ENV
-PORT=${port}
-CORA_LISTEN_HOST=127.0.0.1
-CORA_HOME=$CORA_HOME
-CORA_INSECURE_COOKIES=1
-CORA_ADMIN_PASSWORD=$(openssl rand -hex 16)
-CORA_SESSION_KEY=$(openssl rand -hex 32)
-VAPID_KEY=$(openssl rand -hex 32)
-BRAIN_DATABASE_URL=postgres://${BRAIN_USER}:$(openssl rand -hex 24)@127.0.0.1:${brainPort}/${BRAIN_DATABASE}
-ENV
+
+SERVER_DIR=${qServerDir}
+WIN_ENV_FILE=${qEnvFileWsl}
+NODE_DIST_BASE=${qNodeDistBase}
+export CORA_SKIP_WSL_DOCKER_INSTALL="\${CORA_SKIP_WSL_DOCKER_INSTALL:-${skipDockerInstall ? "1" : "0"}}"
+export CORA_SKIP_BRAIN_DOCKER="\${CORA_SKIP_BRAIN_DOCKER:-${skipBrainDocker ? "1" : "0"}}"
+export CORA_SKIP_BOX_BUILD="\${CORA_SKIP_BOX_BUILD:-${skipBoxBuild ? "1" : "0"}}"
+
+LOCAL_DIR="$HOME/.cora-local"
+export CORA_HOME="$LOCAL_DIR/home"
+RUNTIME_NODE_DIR="$LOCAL_DIR/runtime/node"
+ENV_FILE="$LOCAL_DIR/env"
+PID_FILE="$LOCAL_DIR/server.pid"
+mkdir -p "$CORA_HOME" "$LOCAL_DIR/runtime"
+
+# Sync canonical settings from Windows env file while preserving ext4 CORA_HOME and existing secrets.
+umask 077
+touch "$ENV_FILE"
+chmod 600 "$ENV_FILE"
+if [ -n "$WIN_ENV_FILE" ] && [ -f "$WIN_ENV_FILE" ]; then
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    line="\${raw_line%$'\\r'}"
+    case "$line" in
+      ""|\\#*) continue ;;
+    esac
+    key="\${line%%=*}"
+    val="\${line#*=}"
+    [ -z "$key" ] && continue
+    [ "$key" = "CORA_HOME" ] && continue
+    if ! grep -q "^$key=" "$ENV_FILE" 2>/dev/null; then
+      printf '%s=%s\\n' "$key" "$val" >> "$ENV_FILE"
+    fi
+  done < "$WIN_ENV_FILE"
 fi
+
+ensure_env_key() {
+  local key="$1"
+  local val="$2"
+  if ! grep -q "^$key=" "$ENV_FILE" 2>/dev/null; then
+    printf '%s=%s\\n' "$key" "$val" >> "$ENV_FILE"
+  fi
+}
+
+rand_hex() {
+  local bytes="$1"
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex "$bytes"
+  else
+    od -An -tx1 -N "$bytes" /dev/urandom | tr -d ' \\n'
+  fi
+}
+
+ensure_env_key PORT "${port}"
+ensure_env_key CORA_LISTEN_HOST "127.0.0.1"
+ensure_env_key CORA_INSECURE_COOKIES "1"
+ensure_env_key CORA_ADMIN_PASSWORD "$(rand_hex 16)"
+ensure_env_key CORA_SESSION_KEY "$(rand_hex 32)"
+ensure_env_key VAPID_KEY "$(rand_hex 32)"
+ensure_env_key BRAIN_DATABASE_URL "postgres://${BRAIN_USER}:$(rand_hex 24)@127.0.0.1:${brainPort}/${BRAIN_DATABASE}"
+
 set -a
 source "$ENV_FILE"
 set +a
-if command -v docker >/dev/null 2>&1; then
-  BRAIN_PW=$(node -e 'console.log(new URL(process.env.BRAIN_DATABASE_URL).password)')
-  if ! docker inspect ${BRAIN_CONTAINER} >/dev/null 2>&1; then
-    POSTGRES_PASSWORD="$BRAIN_PW" docker run -d --name ${BRAIN_CONTAINER} --restart unless-stopped \
-      -e POSTGRES_USER=${BRAIN_USER} -e POSTGRES_DB=${BRAIN_DATABASE} -e POSTGRES_PASSWORD \
-      -p "127.0.0.1:${brainPort}:5432" -v "${BRAIN_CONTAINER}:/var/lib/postgresql/data" ${BRAIN_IMAGE} >/dev/null
+export CORA_HOME="$LOCAL_DIR/home"
+
+if [ "$(id -u)" = "0" ] && [ ! -f /etc/wsl.conf ]; then
+  printf '[boot]\\nsystemd=true\\n' > /etc/wsl.conf || true
+fi
+
+download_to() {
+  local url="$1"
+  local dest="$2"
+  if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1 && [ "$(id -u)" = "0" ] && command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null 2>&1 || true
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 -o "$dest" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$dest" "$url"
   else
-    docker start ${BRAIN_CONTAINER} >/dev/null 2>&1 || true
+    echo "[cora-wsl] Neither curl nor wget is installed; cannot download $url" >&2
+    return 1
+  fi
+}
+
+node_major_ok() {
+  local bin="$1"
+  [ -x "$bin" ] || return 1
+  local ver
+  ver="$("$bin" -v 2>/dev/null || true)"
+  local major="\${ver#v}"
+  major="\${major%%.*}"
+  [ -n "$major" ] && [ "$major" -ge 22 ] 2>/dev/null
+}
+
+ensure_node() {
+  if command -v node >/dev/null 2>&1 && node_major_ok "$(command -v node)"; then
+    NODE_BIN="$(command -v node)"
+    return 0
+  fi
+  if node_major_ok "$RUNTIME_NODE_DIR/bin/node"; then
+    NODE_BIN="$RUNTIME_NODE_DIR/bin/node"
+    export PATH="$RUNTIME_NODE_DIR/bin:$PATH"
+    return 0
+  fi
+
+  local uname_arch node_arch
+  uname_arch="$(uname -m)"
+  case "$uname_arch" in
+    aarch64|arm64) node_arch="arm64" ;;
+    *) node_arch="x64" ;;
+  esac
+
+  local tmp_tgz="$LOCAL_DIR/runtime/node.tar.gz"
+  if [ -n "\${CORA_WSL_NODE_TARBALL:-}" ] && [ -f "\${CORA_WSL_NODE_TARBALL}" ]; then
+    cp "\${CORA_WSL_NODE_TARBALL}" "$tmp_tgz"
+  else
+    echo "[cora-wsl] Provisioning Node.js 22 Linux ($node_arch) runtime..."
+    local sums_file="$LOCAL_DIR/runtime/SHASUMS256.txt"
+    download_to "$NODE_DIST_BASE/SHASUMS256.txt" "$sums_file"
+    local entry
+    entry="$(grep -E "node-v22\\.[0-9]+\\.[0-9]+-linux-\${node_arch}\\.tar\\.gz$" "$sums_file" | head -n 1)"
+    if [ -z "$entry" ]; then
+      echo "[cora-wsl] Could not resolve Node.js 22 linux-\${node_arch} entry from $NODE_DIST_BASE/SHASUMS256.txt" >&2
+      return 1
+    fi
+    local expected_sha fname
+    expected_sha="$(printf '%s' "$entry" | awk '{print $1}')"
+    fname="$(printf '%s' "$entry" | awk '{print $2}')"
+    download_to "$NODE_DIST_BASE/$fname" "$tmp_tgz"
+    local actual_sha
+    actual_sha="$(sha256sum "$tmp_tgz" | awk '{print $1}')"
+    if [ "$actual_sha" != "$expected_sha" ]; then
+      rm -f "$tmp_tgz"
+      echo "[cora-wsl] SHA-256 mismatch for $fname (expected $expected_sha, got $actual_sha)" >&2
+      return 1
+    fi
+  fi
+
+  rm -rf "$RUNTIME_NODE_DIR"
+  mkdir -p "$RUNTIME_NODE_DIR"
+  tar -xzf "$tmp_tgz" -C "$RUNTIME_NODE_DIR" --strip-components=1
+  rm -f "$tmp_tgz"
+  NODE_BIN="$RUNTIME_NODE_DIR/bin/node"
+  export PATH="$RUNTIME_NODE_DIR/bin:$PATH"
+  if ! node_major_ok "$NODE_BIN"; then
+    echo "[cora-wsl] Provisioned Node binary failed version check: $NODE_BIN" >&2
+    return 1
+  fi
+  echo "[cora-wsl] Node ready: $("$NODE_BIN" -v)"
+}
+
+ensure_docker() {
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "$(id -u)" != "0" ] || [ "$CORA_SKIP_WSL_DOCKER_INSTALL" = "1" ]; then
+    return 1
+  fi
+  if ! command -v docker >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+      echo "[cora-wsl] Installing Docker Engine inside cora-local..."
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl docker.io iptables >/dev/null 2>&1 || return 1
+    else
+      return 1
+    fi
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    if command -v update-alternatives >/dev/null 2>&1 && [ -x /usr/sbin/iptables-legacy ]; then
+      update-alternatives --set iptables /usr/sbin/iptables-legacy >/dev/null 2>&1 || true
+      update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy >/dev/null 2>&1 || true
+    fi
+    nohup dockerd > "$LOCAL_DIR/dockerd.log" 2>&1 < /dev/null &
+    for _ in $(seq 1 25); do
+      docker info >/dev/null 2>&1 && return 0
+      sleep 1
+    done
+    nohup dockerd --iptables=false > "$LOCAL_DIR/dockerd.log" 2>&1 < /dev/null &
+    for _ in $(seq 1 15); do
+      docker info >/dev/null 2>&1 && return 0
+      sleep 1
+    done
+    return 1
+  fi
+  return 0
+}
+
+ensure_node
+
+if [ "$CORA_SKIP_BRAIN_DOCKER" != "1" ]; then
+  if ensure_docker; then
+    BRAIN_PW="$("$NODE_BIN" -e 'console.log(decodeURIComponent(new URL(process.env.BRAIN_DATABASE_URL).password))')"
+    BRAIN_PORT_ACTIVE="$("$NODE_BIN" -e 'console.log(new URL(process.env.BRAIN_DATABASE_URL).port || "${brainPort}")')"
+    if ! docker inspect ${BRAIN_CONTAINER} >/dev/null 2>&1; then
+      POSTGRES_PASSWORD="$BRAIN_PW" docker run -d --name ${BRAIN_CONTAINER} --restart unless-stopped \
+        -e POSTGRES_USER=${BRAIN_USER} -e POSTGRES_DB=${BRAIN_DATABASE} -e POSTGRES_PASSWORD \
+        -p "127.0.0.1:\${BRAIN_PORT_ACTIVE}:5432" -v "${BRAIN_CONTAINER}:/var/lib/postgresql/data" ${BRAIN_IMAGE} >/dev/null || true
+    else
+      docker start ${BRAIN_CONTAINER} >/dev/null 2>&1 || true
+    fi
+    for _ in $(seq 1 45); do
+      docker exec ${BRAIN_CONTAINER} pg_isready -U ${BRAIN_USER} -d ${BRAIN_DATABASE} >/dev/null 2>&1 && break
+      sleep 1
+    done
+
+    if [ "$CORA_SKIP_BOX_BUILD" != "1" ] && [ -d "$SERVER_DIR/box" ]; then
+      BOX_HASH="$(cd "$SERVER_DIR/box" && LC_ALL=C ls -1A | while IFS= read -r f; do [ -f "$f" ] && cat "$f"; done | sha256sum | cut -c1-16)"
+      CURRENT_BOX="$(docker image inspect ${BOX_IMAGE} --format '{{index .Config.Labels "cora.box"}}' 2>/dev/null || true)"
+      if [ "$CURRENT_BOX" != "$BOX_HASH" ]; then
+        BOX_ARCH="$(uname -m)"
+        [ "$BOX_ARCH" = "aarch64" ] && BOX_ARCH="arm64" || BOX_ARCH="x86_64"
+        BOX_TGZ="$LOCAL_DIR/runtime/cora-box-\${BOX_HASH}.tar.gz"
+        if download_to "https://github.com/digitaloracles/cora-app/releases/download/cora-box-\${BOX_HASH}/cora-box-\${BOX_ARCH}.tar.gz" "$BOX_TGZ" 2>/dev/null; then
+          docker load -i "$BOX_TGZ" >/dev/null 2>&1 || true
+          rm -f "$BOX_TGZ"
+        elif [ -f "$SERVER_DIR/box/Dockerfile" ]; then
+          docker build -q --label "cora.box=\${BOX_HASH}" -t ${BOX_IMAGE} "$SERVER_DIR/box" >/dev/null 2>&1 || true
+        fi
+      fi
+    fi
+  else
+    echo "[cora-wsl] Docker daemon unavailable inside WSL2; starting Cora server without local pgvector Brain / cora-box." >&2
   fi
 fi
-exec node "${serverDir}/src/main.js"
+
+if [ -f "$PID_FILE" ]; then
+  OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+    kill "$OLD_PID" 2>/dev/null || true
+    sleep 1
+  fi
+fi
+
+echo "$$" > "$PID_FILE"
+cd "$SERVER_DIR"
+exec "$NODE_BIN" "$SERVER_DIR/src/main.js"
 `;
 }
 
@@ -245,15 +562,118 @@ export async function checkDockerReady(exec = execFileAsync) {
   }
 }
 
-export async function checkWslStatus(exec = execFileAsync, platform = process.platform) {
+export async function inspectDockerResources(exec = execFileAsync) {
+  let brainExists = false;
+  let brainRunning = false;
+  try {
+    const { stdout } = await exec("docker", ["inspect", "-f", "{{.State.Running}}", BRAIN_CONTAINER], { timeout: 6000 });
+    brainExists = true;
+    brainRunning = stdout.trim() === "true";
+  } catch {}
+  let boxReady = false;
+  let boxHash = "";
+  try {
+    const { stdout } = await exec("docker", ["image", "inspect", "-f", '{{index .Config.Labels "cora.box"}}', BOX_IMAGE], { timeout: 6000 });
+    boxReady = true;
+    boxHash = stdout.trim();
+  } catch {}
+  return { brainExists, brainRunning, boxReady, boxHash };
+}
+
+export async function checkSystemdUnitStatus(exec = execFileAsync, unitPath = "") {
+  const installed = Boolean(unitPath && existsSync(unitPath));
+  let active = false;
+  let enabled = false;
+  let available = true;
+  try {
+    const { stdout } = await exec("systemctl", ["--user", "is-active", SYSTEMD_SERVICE], { timeout: 5000 });
+    active = stdout.trim() === "active";
+  } catch (error) {
+    const msg = `${error?.stderr || ""} ${error?.stdout || ""} ${error?.message || ""}`;
+    if (/failed to connect to bus|system has not been booted|no medium found|enoent|not found/i.test(msg)) {
+      available = false;
+    }
+    active = false;
+  }
+  if (available && installed) {
+    try {
+      const { stdout } = await exec("systemctl", ["--user", "is-enabled", SYSTEMD_SERVICE], { timeout: 5000 });
+      enabled = stdout.trim() === "enabled";
+    } catch {
+      enabled = false;
+    }
+  }
+  return { installed, active, enabled, available };
+}
+
+export async function checkWslStatus(exec = execFileAsync, platform = process.platform, { probeDistro = true } = {}) {
   if (platform !== "win32") return { supported: false, ready: false, distros: [], hasCoraDistro: false };
   try {
     await exec("wsl.exe", ["--status"], { timeout: 8000 });
     const { stdout } = await exec("wsl.exe", ["-l", "-q"], { timeout: 8000 });
     const distros = stdout.replace(/\u0000/g, "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    return { supported: true, ready: true, distros, hasCoraDistro: distros.includes(WSL_DISTRO) };
+    const hasCoraDistro = distros.includes(WSL_DISTRO);
+    const targetDistro = hasCoraDistro ? WSL_DISTRO : (distros[0] || "");
+    const status = {
+      supported: true,
+      ready: true,
+      distros,
+      hasCoraDistro,
+      targetDistro,
+      autoImportsDistro: !hasCoraDistro,
+      autoProvisionsNode: true,
+      nodeReady: false,
+      nodeVersion: "",
+      dockerReady: false,
+      dockerVersion: "",
+      brainRunning: false,
+      boxReady: false,
+      isRoot: false,
+    };
+    if (probeDistro && targetDistro) {
+      const probeCmd = [
+        'NODE_BIN=""',
+        'if command -v node >/dev/null 2>&1; then NODE_BIN="$(command -v node)"; elif [ -x "$HOME/.cora-local/runtime/node/bin/node" ]; then NODE_BIN="$HOME/.cora-local/runtime/node/bin/node"; fi',
+        'if [ -n "$NODE_BIN" ]; then echo "node_version=$("$NODE_BIN" -v 2>/dev/null || true)"; fi',
+        'echo "is_root=$([ "$(id -u)" = "0" ] && echo 1 || echo 0)"',
+        'if command -v docker >/dev/null 2>&1 && DV="$(docker info --format "{{.ServerVersion}}" 2>/dev/null)"; then echo "docker_version=$DV"; echo "brain_running=$(docker inspect -f "{{.State.Running}}" cora-brain-db 2>/dev/null || echo false)"; echo "box_ready=$(docker image inspect cora-box:latest >/dev/null 2>&1 && echo true || echo false)"; fi',
+      ].join("; ");
+      try {
+        const probe = await exec("wsl.exe", ["-d", targetDistro, "--", "bash", "-lc", probeCmd], { timeout: 6000 });
+        const parsed = parseEnvFile(String(probe.stdout || "").replace(/\u0000/g, ""));
+        if (parsed.node_version) {
+          status.nodeVersion = parsed.node_version;
+          const major = Number(/^v(\d+)/.exec(parsed.node_version)?.[1] || 0);
+          status.nodeReady = major >= 22;
+        }
+        status.isRoot = parsed.is_root === "1";
+        if (parsed.docker_version) {
+          status.dockerReady = true;
+          status.dockerVersion = parsed.docker_version;
+        }
+        status.brainRunning = parsed.brain_running === "true";
+        status.boxReady = parsed.box_ready === "true";
+      } catch {}
+    }
+    return status;
   } catch (error) {
-    return { supported: true, ready: false, distros: [], hasCoraDistro: false, error: error.message };
+    return {
+      supported: true,
+      ready: false,
+      distros: [],
+      hasCoraDistro: false,
+      targetDistro: "",
+      autoImportsDistro: true,
+      autoProvisionsNode: true,
+      nodeReady: false,
+      nodeVersion: "",
+      dockerReady: false,
+      dockerVersion: "",
+      brainRunning: false,
+      boxReady: false,
+      isRoot: false,
+      error: error.message,
+    };
   }
 }
 
@@ -356,9 +776,7 @@ export class LocalSpaceManager {
 
     mkdirSync(this.root, { recursive: true, mode: 0o700 });
     const tgzPath = join(this.root, "cora-server.tar.gz");
-    const dl = await this.fetchImpl(tarballUrl, { signal: AbortSignal.timeout(180000) });
-    if (!dl.ok) throw new Error(`Server bundle download failed (HTTP ${dl.status})`);
-    writeFileSync(tgzPath, Buffer.from(await dl.arrayBuffer()));
+    await downloadToFile(tarballUrl, tgzPath, { fetchImpl: this.fetchImpl, timeoutMs: 180000 });
 
     rmSync(targetDir, { recursive: true, force: true });
     mkdirSync(targetDir, { recursive: true });
@@ -424,30 +842,36 @@ export class LocalSpaceManager {
   async ensureBoxImage({ serverSrc = this.resolveServerDir(), onProgress = () => {} } = {}) {
     const docker = await checkDockerReady(this.exec);
     if (!docker.ready) return { ready: false, skipped: true, reason: `Docker not ready: ${docker.error}` };
+    const boxDir = serverSrc ? join(serverSrc, "box") : "";
+    const hash = computeBoxHash(boxDir);
     try {
-      await this.exec("docker", ["image", "inspect", BOX_IMAGE], { timeout: 8000 });
-      return { ready: true, cached: true };
+      const { stdout } = await this.exec(
+        "docker",
+        ["image", "inspect", "-f", '{{index .Config.Labels "cora.box"}}', BOX_IMAGE],
+        { timeout: 8000 },
+      );
+      const currentLabel = stdout.trim();
+      if (!hash || currentLabel === hash) {
+        return { ready: true, cached: true, hash: currentLabel };
+      }
     } catch {}
     if (this.env.CORA_SKIP_BOX_BUILD === "1") {
       return { ready: false, skipped: true, reason: "CORA_SKIP_BOX_BUILD=1" };
     }
-    const boxDir = serverSrc ? join(serverSrc, "box") : "";
-    const hash = computeBoxHash(boxDir);
     if (hash) {
       const arch = process.arch === "arm64" ? "arm64" : "x86_64";
       const assetUrl = `https://github.com/digitaloracles/cora-app/releases/download/cora-box-${hash}/cora-box-${arch}.tar.gz`;
+      const tgz = join(this.root, `cora-box-${hash}.tar.gz`);
       try {
         onProgress(`Downloading cora-box (${hash})…`);
-        const res = await this.fetchImpl(assetUrl, { signal: AbortSignal.timeout(300000) });
-        if (res.ok) {
-          const tgz = join(this.root, `cora-box-${hash}.tar.gz`);
-          writeFileSync(tgz, Buffer.from(await res.arrayBuffer()));
-          onProgress("Loading cora-box image into Docker…");
-          await this.exec("docker", ["load", "-i", tgz], { timeout: 300000 });
-          rmSync(tgz, { force: true });
-          return { ready: true, downloaded: true, hash };
-        }
-      } catch {}
+        await downloadToFile(assetUrl, tgz, { fetchImpl: this.fetchImpl, timeoutMs: 300000 });
+        onProgress("Loading cora-box image into Docker…");
+        await this.exec("docker", ["load", "-i", tgz], { timeout: 300000 });
+        rmSync(tgz, { force: true });
+        return { ready: true, downloaded: true, hash };
+      } catch {
+        rmSync(tgz, { force: true });
+      }
     }
     if (boxDir && existsSync(join(boxDir, "Dockerfile"))) {
       onProgress("Building cora-box image locally…");
@@ -532,7 +956,7 @@ export class LocalSpaceManager {
     }
     let tail = "";
     try {
-      tail = readFileSync(this.logFile, "utf8").split(/\r?\n/).slice(-20).join("\n");
+      tail = readFileSync(this.logFile, "utf8").split(/\r?\n/).slice(-25).join("\n");
     } catch {}
     throw new Error(`Local Cora server did not answer /healthz on 127.0.0.1:${port} within ${Math.round(timeoutMs / 1000)} s${tail ? `:\n${tail}` : ""}`);
   }
@@ -567,43 +991,79 @@ export class LocalSpaceManager {
 
     if (this.platform === "win32") {
       onProgress("Checking WSL2…");
-      const wsl = await checkWslStatus(this.exec, this.platform);
+      const wsl = await checkWslStatus(this.exec, this.platform, { probeDistro: false });
       if (!wsl.ready) {
         throw new Error('WSL2 is not enabled on this Windows PC. Run "wsl --install" in an elevated PowerShell, reboot, then click Create local space again.');
       }
-      let targetDistro = wsl.hasCoraDistro ? WSL_DISTRO : (wsl.distros[0] || "");
-      if (!wsl.hasCoraDistro && this.env.CORA_WSL_ROOTFS && existsSync(this.env.CORA_WSL_ROOTFS)) {
-        onProgress(`Importing WSL2 distribution ${WSL_DISTRO}…`);
+
+      let targetDistro = "";
+      let importedDistro = false;
+      if (wsl.hasCoraDistro) {
+        targetDistro = WSL_DISTRO;
+      } else if (this.env.CORA_WSL_DISTRO && wsl.distros.includes(this.env.CORA_WSL_DISTRO)) {
+        targetDistro = this.env.CORA_WSL_DISTRO;
+      } else {
+        let rootfsPath = this.env.CORA_WSL_ROOTFS && existsSync(this.env.CORA_WSL_ROOTFS) ? this.env.CORA_WSL_ROOTFS : "";
+        if (!rootfsPath) {
+          const downloaded = await downloadVerifiedWslRootfs({
+            destDir: join(this.root, "wsl-cache"),
+            arch: process.arch,
+            baseUrl: this.env.CORA_WSL_ROOTFS_BASE || WSL_UBUNTU_ROOTFS_BASE,
+            fetchImpl: this.fetchImpl,
+            onProgress,
+          });
+          rootfsPath = downloaded.filePath;
+        }
+        onProgress(`Importing dedicated WSL2 distribution ${WSL_DISTRO}…`);
         const wslDir = join(this.root, "wsl");
         mkdirSync(wslDir, { recursive: true });
-        await this.exec("wsl.exe", ["--import", WSL_DISTRO, wslDir, this.env.CORA_WSL_ROOTFS, "--version", "2"], { timeout: 180000 });
+        await this.exec("wsl.exe", ["--import", WSL_DISTRO, wslDir, rootfsPath, "--version", "2"], { timeout: 300000 });
         targetDistro = WSL_DISTRO;
+        importedDistro = true;
       }
-      if (!targetDistro) {
-        throw new Error('WSL2 is enabled, but no Linux distribution is installed yet. Run "wsl --install -d Ubuntu" or import cora-local, then retry.');
-      }
+
       const wslServerDir = windowsPathToWslPath(serverSrc);
-      const scriptContent = wslBootstrapScript({ serverDir: wslServerDir, port: activePort, brainPort: activeBrainPort });
+      const wslEnvFile = windowsPathToWslPath(this.envFile);
+      const scriptContent = wslBootstrapScript({
+        serverDir: wslServerDir,
+        envFileWsl: wslEnvFile,
+        port: activePort,
+        brainPort: activeBrainPort,
+        nodeDistBase: this.env.CORA_WSL_NODE_DIST_BASE || NODE_LINUX_DIST_BASE,
+        skipDockerInstall: this.env.CORA_SKIP_WSL_DOCKER_INSTALL === "1",
+        skipBrainDocker: !startBrain || this.env.CORA_SKIP_BRAIN_DOCKER === "1",
+        skipBoxBuild: !ensureBox || this.env.CORA_SKIP_BOX_BUILD === "1",
+      });
       writeFileSync(this.wslScriptPath, scriptContent.replace(/\r\n/g, "\n"), "utf8");
       const wslScript = windowsPathToWslPath(this.wslScriptPath);
 
-      onProgress(`Starting Cora inside WSL2 (${targetDistro})…`);
-      await this.exec(
-        "wsl.exe",
-        ["-d", targetDistro, "--", "bash", "-lc", `mkdir -p "$HOME/.cora-local" && nohup bash "${wslScript}" > "$HOME/.cora-local/cora.log" 2>&1 < /dev/null &`],
-        { timeout: 30000 },
-      );
+      onProgress(`Bootstrapping Node 22 & starting Cora inside WSL2 (${targetDistro})…`);
+      mkdirSync(this.root, { recursive: true, mode: 0o700 });
+      const logFd = openSync(this.logFile, "a", 0o600);
+      const wslArgs = ["-d", targetDistro, "--", "bash", wslScript];
+      const child = this.spawnImpl("wsl.exe", wslArgs, {
+        detached: true,
+        windowsHide: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+      child?.unref?.();
+      closeSync(logFd);
+      if (child?.pid) writeFileSync(this.pidFile, `${child.pid}\n`, { mode: 0o600 });
+
+      const timeoutMs = Number(this.env.CORA_WSL_START_TIMEOUT_MS) || 180000;
       onProgress(`Waiting for 127.0.0.1:${activePort}/healthz…`);
-      const health = await this.waitForHealth(activePort, 30000);
+      const health = await this.waitForHealth(activePort, timeoutMs);
       return {
         ok: true,
         created,
         upgraded,
+        importedDistro,
         running: true,
         port: activePort,
         serverSrc,
         distro: targetDistro,
         bootstrapScriptPath: this.wslScriptPath,
+        pid: child?.pid || null,
         health,
       };
     }
@@ -661,10 +1121,30 @@ export class LocalSpaceManager {
     const envObj = this.readEnv();
     const port = Number(envObj.PORT) || LOCAL_PORT;
     if (this.platform === "win32") {
-      const wsl = await checkWslStatus(this.exec, this.platform);
-      const distro = wsl.hasCoraDistro ? WSL_DISTRO : wsl.distros[0];
+      const wsl = await checkWslStatus(this.exec, this.platform, { probeDistro: false });
+      const distro = wsl.hasCoraDistro
+        ? WSL_DISTRO
+        : (this.env.CORA_WSL_DISTRO && wsl.distros.includes(this.env.CORA_WSL_DISTRO) ? this.env.CORA_WSL_DISTRO : wsl.distros[0]);
       if (distro) {
-        await this.exec("wsl.exe", ["-d", distro, "--", "pkill", "-f", "src/main.js"], { timeout: 10000 }).catch(() => {});
+        await this.exec(
+          "wsl.exe",
+          [
+            "-d",
+            distro,
+            "--",
+            "bash",
+            "-lc",
+            'if [ -f "$HOME/.cora-local/server.pid" ]; then kill "$(cat "$HOME/.cora-local/server.pid")" 2>/dev/null || true; rm -f "$HOME/.cora-local/server.pid"; fi; pkill -f "src/main.js" 2>/dev/null || true',
+          ],
+          { timeout: 10000 },
+        ).catch(() => {});
+      }
+      if (existsSync(this.pidFile)) {
+        const pid = Number(readFileSync(this.pidFile, "utf8").trim());
+        if (pid > 1) {
+          try { process.kill(pid, "SIGTERM"); } catch {}
+        }
+        rmSync(this.pidFile, { force: true });
       }
       return { stopped: true, port };
     }
@@ -695,6 +1175,15 @@ export class LocalSpaceManager {
     if (startBrain && this.platform === "linux") {
       brain = await this.ensureBrainContainer(env).catch((e) => ({ skipped: true, reason: e.message }));
     }
+    if (added.length > 0 && this.platform === "win32") {
+      const wsl = await checkWslStatus(this.exec, this.platform, { probeDistro: false }).catch(() => null);
+      const distro = wsl?.hasCoraDistro ? WSL_DISTRO : (this.env.CORA_WSL_DISTRO || "");
+      if (wsl?.ready && distro && wsl.distros.includes(distro)) {
+        const wslEnv = windowsPathToWslPath(this.envFile);
+        const syncCmd = `ENV_FILE="$HOME/.cora-local/env"; mkdir -p "$HOME/.cora-local"; touch "$ENV_FILE"; chmod 600 "$ENV_FILE"; while IFS= read -r r || [ -n "$r" ]; do l="\${r%$'\\r'}"; k="\${l%%=*}"; v="\${l#*=}"; [ -z "$k" ] || [ "$k" = "CORA_HOME" ] && continue; grep -q "^$k=" "$ENV_FILE" || printf '%s=%s\\n' "$k" "$v" >> "$ENV_FILE"; done < ${shellSingleQuote(wslEnv)}`;
+        await this.exec("wsl.exe", ["-d", distro, "--", "bash", "-lc", syncCmd], { timeout: 10000 }).catch(() => {});
+      }
+    }
     return { upgraded: added.length > 0, added, env, brain };
   }
 
@@ -713,22 +1202,38 @@ export class LocalSpaceManager {
     const envObj = this.readEnv();
     const port = Number(envObj.PORT) || Number(this.env.CORA_LOCAL_PORT) || LOCAL_PORT;
     const health = await this.probeHealth(port);
+    const running = Boolean(health);
     const docker = this.platform === "linux" ? await checkDockerReady(this.exec) : null;
+    const dockerResources = this.platform === "linux" && docker?.ready
+      ? await inspectDockerResources(this.exec)
+      : { brainExists: false, brainRunning: false, boxReady: false, boxHash: "" };
     const wsl = this.platform === "win32" ? await checkWslStatus(this.exec, this.platform) : null;
     const engines = await detectInstalledEngines(this.exec, this.platform);
     const serverSrc = this.resolveServerDir();
     const unitPath = this.platform === "linux" ? systemdUnitPath(this.env) : null;
+    const systemd = this.platform === "linux" ? await checkSystemdUnitStatus(this.exec, unitPath) : null;
+    const serviceMode = this.platform === "linux"
+      ? (systemd?.active ? "systemd" : (running ? "detached" : "stopped"))
+      : (running ? "wsl2" : "stopped");
     return {
       platform: this.platform,
       exists: this.exists(),
       root: this.root,
       port,
-      running: Boolean(health),
+      running,
       health,
       serverBundled: Boolean(serverSrc),
       serverSrc: serverSrc || "",
       unitPath,
-      unitInstalled: Boolean(unitPath && existsSync(unitPath)),
+      unitInstalled: Boolean(systemd?.installed),
+      systemd,
+      serviceMode,
+      brain: this.platform === "win32"
+        ? { exists: Boolean(wsl?.brainRunning), running: Boolean(wsl?.brainRunning) }
+        : { exists: dockerResources.brainExists, running: dockerResources.brainRunning },
+      box: this.platform === "win32"
+        ? { ready: Boolean(wsl?.boxReady), hash: "" }
+        : { ready: dockerResources.boxReady, hash: dockerResources.boxHash },
       docker,
       wsl,
       engines,

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 const REPO = "digitaloracles/cora-app";
@@ -23,12 +23,36 @@ export function compareVersions(a, b) {
   return va.patch - vb.patch;
 }
 
-export function selectPlatformAsset(assets, platform = process.platform, arch = process.arch) {
+export function detectLinuxInstallKind({ env = process.env, execPath = process.execPath, existsSyncImpl = existsSync } = {}) {
+  const explicit = String(env.CORA_INSTALL_KIND || "").trim().toLowerCase();
+  if (explicit === "deb" || explicit === "appimage") return explicit;
+  if (env.APPIMAGE) return "appimage";
+  const bin = String(execPath || "");
+  if (/^\/opt\/cora\//i.test(bin) || /^\/usr\/(bin|lib|share)\//i.test(bin)) {
+    return "deb";
+  }
+  if (bin && !bin.includes("/.mount_") && !bin.includes("node_modules") && existsSyncImpl("/var/lib/dpkg/info/cora-desktop.list") && bin.startsWith("/opt/")) {
+    return "deb";
+  }
+  return "appimage";
+}
+
+export function selectPlatformAsset(assets, platform = process.platform, arch = process.arch, { installKind = "" } = {}) {
   const list = Array.isArray(assets) ? assets.filter((a) => a && typeof a.name === "string" && typeof a.browser_download_url === "string") : [];
   const archTokens = arch === "arm64" ? ["arm64", "aarch64"] : ["x86_64", "amd64", "x64"];
   const hasArch = (n) => archTokens.some((tok) => n.includes(tok));
   const match = (predicate) => list.find((a) => predicate(a.name.toLowerCase()));
   if (platform === "linux") {
+    const kind = installKind || detectLinuxInstallKind();
+    if (kind === "deb") {
+      return (
+        match((n) => n.endsWith(".deb") && hasArch(n)) ||
+        match((n) => n.endsWith(".deb")) ||
+        match((n) => n.endsWith(".appimage") && hasArch(n)) ||
+        match((n) => n.endsWith(".appimage")) ||
+        null
+      );
+    }
     return (
       match((n) => n.endsWith(".appimage") && hasArch(n)) ||
       match((n) => n.endsWith(".appimage")) ||
@@ -58,13 +82,14 @@ export function selectChecksumsAsset(assets, platform = process.platform) {
   );
 }
 
-export function decodeRelease(raw, { platform = process.platform, arch = process.arch } = {}) {
+export function decodeRelease(raw, { platform = process.platform, arch = process.arch, installKind = "" } = {}) {
   if (!raw || typeof raw !== "object") throw new Error("Invalid release payload");
   if (raw.draft || raw.prerelease) return null;
   const version = parseVersion(raw.tag_name);
   if (!version) throw new Error(`Invalid release tag: ${raw.tag_name}`);
   const assets = Array.isArray(raw.assets) ? raw.assets : [];
-  const asset = selectPlatformAsset(assets, platform, arch);
+  const resolvedInstallKind = platform === "linux" ? (installKind || detectLinuxInstallKind()) : "";
+  const asset = selectPlatformAsset(assets, platform, arch, { installKind: resolvedInstallKind });
   const checksums = selectChecksumsAsset(assets, platform);
   return {
     tag: String(raw.tag_name),
@@ -72,6 +97,7 @@ export function decodeRelease(raw, { platform = process.platform, arch = process
     name: String(raw.name || raw.tag_name),
     htmlUrl: String(raw.html_url || `https://github.com/${REPO}/releases/tag/${raw.tag_name}`),
     publishedAt: String(raw.published_at || ""),
+    installKind: resolvedInstallKind,
     asset: asset ? { name: asset.name, url: asset.browser_download_url, size: Number(asset.size) || 0 } : null,
     checksumsUrl: checksums ? checksums.browser_download_url : null,
   };
@@ -97,7 +123,7 @@ export function verifySha256(buffer, expectedHex) {
   return /^[a-f0-9]{64}$/.test(expected) && actual === expected;
 }
 
-export async function checkLatestRelease({ currentVersion, platform = process.platform, arch = process.arch, feedUrl = "", token = "", fetchImpl = fetch } = {}) {
+export async function checkLatestRelease({ currentVersion, platform = process.platform, arch = process.arch, installKind = "", feedUrl = "", token = "", fetchImpl = fetch } = {}) {
   const url = feedUrl || process.env.CORA_UPDATE_FEED || LATEST_API;
   const headers = { Accept: "application/vnd.github+json", "User-Agent": `Cora/${currentVersion} (${platform})` };
   const authToken = token || process.env.CORA_UPDATE_GITHUB_TOKEN || "";
@@ -105,7 +131,7 @@ export async function checkLatestRelease({ currentVersion, platform = process.pl
   const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(20000) });
   if (response.status === 404) return { status: "up-to-date", release: null };
   if (!response.ok) throw new Error(`Release feed returned HTTP ${response.status}`);
-  const release = decodeRelease(await response.json(), { platform, arch });
+  const release = decodeRelease(await response.json(), { platform, arch, installKind });
   if (!release) return { status: "up-to-date", release: null };
   if (compareVersions(release.version, currentVersion) > 0) {
     return { status: "update-available", release };
@@ -200,6 +226,11 @@ export function installVerifiedUpdate({
     const child = spawnImpl(filePath, [], { detached: true, stdio: "ignore" });
     child?.unref?.();
     return { installed: true, mode: "nsis-installer", targetPath: filePath, filePath };
+  }
+  if (platform === "linux" && filePath.toLowerCase().endsWith(".deb")) {
+    const child = spawnImpl("xdg-open", [filePath], { detached: true, stdio: "ignore" });
+    child?.unref?.();
+    return { installed: true, mode: "deb-package-open", targetPath: filePath, filePath };
   }
   if (platform === "linux") {
     const child = spawnImpl("xdg-open", [filePath], { detached: true, stdio: "ignore" });
