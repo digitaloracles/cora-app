@@ -109,9 +109,10 @@ jobs:
             test ! -f android/dist/Cora-android-release-unsigned.apk
             "$BUILD_TOOLS/apksigner" verify --verbose --print-certs android/dist/Cora-android-release.apk | tee "$RUNNER_TEMP/apksigner.txt"
             grep -qi "3c617a3a90799619d619803c222f9f1d5ab6dcdbd4024b31a9f1fa796d37f860" "$RUNNER_TEMP/apksigner.txt"
-            jarsigner -verify -verbose -certs android/dist/Cora-android-release.aab > "$RUNNER_TEMP/jarsigner.txt"
+            jarsigner -verify android/dist/Cora-android-release.aab | tee "$RUNNER_TEMP/jarsigner.txt"
             grep -q "jar verified." "$RUNNER_TEMP/jarsigner.txt"
-            tr -d ':' < "$RUNNER_TEMP/jarsigner.txt" | grep -qi "3c617a3a90799619d619803c222f9f1d5ab6dcdbd4024b31a9f1fa796d37f860"
+            keytool -printcert -jarfile android/dist/Cora-android-release.aab | tee "$RUNNER_TEMP/aab-cert.txt"
+            tr -d ':' < "$RUNNER_TEMP/aab-cert.txt" | grep -qi "3c617a3a90799619d619803c222f9f1d5ab6dcdbd4024b31a9f1fa796d37f860"
             echo "Verified signed AAB with upload certificate"
           fi
           if [ "${HAS_FIREBASE:-false}" = "true" ]; then
