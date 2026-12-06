@@ -60,8 +60,9 @@ expect 1 "GET /app/v1/snapshot 200 app 0.3.7" "the app tells its version (0.3.7)
 
 mark 2 "a deploy while the app is in the background"
 xcrun simctl launch "$DEVICE" com.apple.Preferences >/dev/null; sleep 3
-kill -USR1 $SPACE; sleep 2
-SECOND=$(build_of "new panel build")
+kill -USR1 $SPACE
+SECOND=""
+for _ in $(seq 1 30); do SECOND=$(build_of "new panel build"); [ -n "$SECOND" ] && break; sleep 1; done
 note "new panel build $SECOND"
 xcrun simctl launch "$DEVICE" "$APP_ID" "${LANG_ARGS[@]}" | tee -a "$OUT/checks.txt"
 sleep 15; shot 2-new-panel-build
