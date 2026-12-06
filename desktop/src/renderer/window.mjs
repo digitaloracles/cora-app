@@ -3,6 +3,8 @@ import { buildHeatmap, formatTokens, quotaLevel } from "../core/models.mjs";
 let state = null;
 let selectedAgentId = null;
 let pendingClosePlan = null;
+let draftSpaceAddr = "";
+let draftConnectLink = "";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -131,11 +133,11 @@ function renderConnectView(pane) {
         </div>
       </div>
       <form id="pair-form" class="field-row">
-        <input class="text-input" id="space-addr" placeholder="yourspace.usecora.space" required />
+        <input class="text-input" id="space-addr" value="${esc(draftSpaceAddr)}" placeholder="yourspace.usecora.space" required />
         <button type="submit" class="btn-primary">${esc(tr("connect"))}</button>
       </form>
       <form id="direct-link-form" class="field-row">
-        <input class="text-input mono small" id="connect-link" placeholder="cora://connect?server=..." />
+        <input class="text-input mono small" id="connect-link" value="${esc(draftConnectLink)}" placeholder="cora://connect?server=..." />
         <button type="submit" class="btn-subtle">cora://</button>
       </form>
       ${state.pairing.error ? `<div class="small" style="color:var(--level-critical)">${esc(state.pairing.error)}</div>` : ""}
@@ -145,6 +147,8 @@ function renderConnectView(pane) {
       </div>
     </div>
   `;
+  $("space-addr").addEventListener("input", (ev) => { draftSpaceAddr = ev.target.value; });
+  $("connect-link").addEventListener("input", (ev) => { draftConnectLink = ev.target.value; });
   $("pair-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const addr = $("space-addr").value.trim();
@@ -153,7 +157,7 @@ function renderConnectView(pane) {
   $("direct-link-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const link = $("connect-link").value.trim();
-    if (link) window.coraDesktop.handleConnectLink(link);
+    if (link) { draftConnectLink = ""; window.coraDesktop.handleConnectLink(link); }
   });
   $("go-local").addEventListener("click", () => window.coraDesktop.setMode("local"));
 }
@@ -469,6 +473,9 @@ function renderModal() {
 
 function render() {
   if (!state) return;
+  const activeId = document.activeElement?.id || "";
+  const selStart = typeof document.activeElement?.selectionStart === "number" ? document.activeElement.selectionStart : null;
+  const selEnd = typeof document.activeElement?.selectionEnd === "number" ? document.activeElement.selectionEnd : null;
   renderTopbar();
   renderBrowserChrome();
   const pane = $("main-pane");
@@ -479,6 +486,15 @@ function render() {
   else if (state.mode === "local") renderLocalView(pane);
   else renderPanelView(pane, space);
   renderModal();
+  if (activeId) {
+    const el = document.getElementById(activeId);
+    if (el && el !== document.activeElement) {
+      el.focus({ preventScroll: true });
+      if (selStart !== null && typeof el.setSelectionRange === "function") {
+        try { el.setSelectionRange(selStart, selEnd ?? selStart); } catch {}
+      }
+    }
+  }
 }
 
 window.coraDesktop.getState().then((initial) => { state = initial; render(); });
