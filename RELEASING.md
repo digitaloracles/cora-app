@@ -35,3 +35,10 @@ Spaces created by the macOS app run the Cora server bundled in the app, and upda
 
 - **macOS**: previous releases stay on the Releases page. A broken release is replaced by a new patch release with a higher version, because the in-app update never installs an older one.
 - **iOS**: previous builds stay in TestFlight; a broken App Store version is replaced by a new build with a higher build number.
+
+## Linux and Windows desktop releases (`desktop/`)
+
+- Tagged `v*` releases trigger `.github/workflows/linux.yml` and `.github/workflows/windows.yml` alongside macOS `ci.yml`.
+- **Linux**: publishes `Cora-linux-x64.AppImage`, `Cora-linux-x64.deb`, and `SHA256SUMS-linux.txt` on the tag's GitHub Release.
+- **Windows**: publishes `Cora-windows-x64.exe` (NSIS) and `SHA256SUMS-windows.txt` on the tag's GitHub Release. Authenticode signing integrates into `windows.yml` once Azure Trusted Signing credentials are configured in repository secrets.
+- In-app update checks read the latest non-prerelease GitHub Release, reject downgrades, and verify SHA-256 digests against `SHA256SUMS`.

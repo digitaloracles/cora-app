@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { buildHeatmap, decodeServerEvent, decodeSnapshot, formatTokens, quotaLevel } from "../src/core/models.mjs";
+import { authorizeURL, isLoopback, newState, normalizeOrigin, panelChallenge, parseConnectLink, parseSessionCookie } from "../src/core/pairing.mjs";
+import { SpaceStorage } from "../src/core/storage.mjs";
+import { compareVersions, decodeRelease, parseSha256Sums, parseVersion, selectPlatformAsset, verifySha256 } from "../src/core/updates.mjs";
+import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, brainRunArgs, brainURL, ensureSpaceEnv, formatEnvFile, parseBrainAccess, parseEnvFile, systemdUnit, wslBootstrapScript } from "../src/core/local-space.mjs";
+import { normalizeBrowserAddress, plainJson, sanitizeAgentColor } from "../src/main/page-bridge.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FIXTURES = join(__dirname, "..", "..", "Tests", "CoraKitTests", "Fixtures");
+
+test("lenient snapshot decoding reuses shared CoraKit snapshot.json fixture and skips broken entries", () => {
+  const raw = JSON.parse(readFileSync(join(FIXTURES, "snapshot.json"), "utf8"));
+  const snap = decodeSnapshot(raw);
+  assert.equal(snap.space.name, "notseb");
+  assert.equal(snap.user.id, "u1");
+  assert.equal(snap.accounts.length, 2, "broken third account object is skipped");
+  assert.equal(snap.accounts[0].usage.windows.length, 4, "unknown hourly-new window kind is kept safely");
+  assert.equal(quotaLevel(snap.accounts[0].usage.windows[0].leftPercent), "normal");
+  assert.equal(quotaLevel(snap.accounts[0].usage.windows[1].leftPercent), "warning");
+  assert.equal(quotaLevel(snap.accounts[0].usage.windows[2].leftPercent), "critical");
+  assert.equal(snap.agents.length, 2);
+  assert.equal(snap.agents[0].name, "Buzz");
+  assert.equal(snap.agents[0].state, "working");
+  assert.equal(snap.agents[0].live[0].lastStep.text, "Checking the quotas");
+  assert.equal(snap.agents[1].color, "#e8a33d", "empty agent color falls back safely");
+  assert.equal(snap.plans.open.length, 3);
+  assert.equal(snap.plans.history.length, 2);
+  assert.equal(snap.plans.next, "2026-11-18T19:00:00.000Z|pl-4");
+  assert.equal(formatTokens(1500), "1.5k");
+  assert.equal(buildHeatmap(snap.agents[0].usage.days, 14).length, 14);
+});
+
+test("server events preserve raw page-command payload and decode trace steps", () => {
+  const rawCmd = JSON.stringify({ type: "page-command", id: "pc_1", action: "tabs", args: {}, agent: { name: "Buzz", color: "#f2a93b" } });
+  const ev = decodeServerEvent(rawCmd);
+  assert.equal(ev.type, "page-command");
+  assert.equal(ev.payload, rawCmd);
+  assert.equal(decodeServerEvent("not json"), null);
+});
+
+test("pairing link validation accepts https or loopback http, rejects plaintext remote http and bad codes", () => {
+  const code = `cora_pair_${"a".repeat(43)}`;
+  const valid = parseConnectLink(`cora://connect?server=https://notseb.usecora.space&code=${code}&state=abc1234567890123`);
+  assert.equal(valid.server, "https://notseb.usecora.space");
+  assert.equal(valid.code, code);
+  assert.equal(valid.state, "abc1234567890123");
+
+  const local = parseConnectLink(`cora://connect?server=http://127.0.0.1:4370&code=${code}`);
+  assert.equal(local.server, "http://127.0.0.1:4370");
+  assert.equal(local.state, null);
+  assert.equal(isLoopback(local.server), true);
+
+  assert.throws(() => parseConnectLink(`cora://connect?server=http://evil.example.com&code=${code}`), { code: "insecureServer" });
+  assert.throws(() => parseConnectLink(`cora://connect?server=https://notseb.usecora.space&code=bad`), { code: "missingCode" });
+  assert.equal(normalizeOrigin("notseb.usecora.space/#/agents"), "https://notseb.usecora.space");
+
+  const verifier = newState();
+  const challenge = panelChallenge(verifier);
+  assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
+  const url = authorizeURL("notseb.usecora.space", "st1234567890123456", challenge);
+  assert.ok(url.startsWith("https://notseb.usecora.space/#/app?"));
+  assert.ok(url.includes(`panelChallenge=${challenge}`));
+
+  const cookie = parseSessionCookie(["__Host-cora_session=abc.def; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=3600"], "https://notseb.usecora.space");
+  assert.equal(cookie?.name, "__Host-cora_session");
+  assert.equal(cookie?.value, "abc.def");
+  assert.equal(parseSessionCookie(["cora_session=wrong; Path=/; HttpOnly"], "https://notseb.usecora.space"), null);
+  const localCookie = parseSessionCookie(["cora_session=local.tok; Path=/; HttpOnly; SameSite=Strict"], "http://127.0.0.1:4370");
+  assert.equal(localCookie?.name, "cora_session");
+});
+
+test("updates decode shared release.json, select Linux/Windows assets and verify SHA-256", () => {
+  const raw = JSON.parse(readFileSync(join(FIXTURES, "release.json"), "utf8"));
+  const macRel = decodeRelease(raw, { platform: "darwin", arch: "arm64" });
+  assert.equal(macRel.version, "0.3.6");
+  assert.equal(macRel.asset?.name, "Cora.zip");
+  assert.ok(compareVersions("0.3.10", "0.3.6") > 0);
+  assert.equal(parseVersion("not-a-ver"), null);
+
+  const multi = {
+    ...raw,
+    tag_name: "v0.4.0",
+    assets: [
+      { name: "Cora-linux-x64.AppImage", browser_download_url: "https://example.test/Cora-linux-x64.AppImage", size: 100 },
+      { name: "Cora-linux-x64.deb", browser_download_url: "https://example.test/Cora-linux-x64.deb", size: 90 },
+      { name: "Cora-windows-x64.exe", browser_download_url: "https://example.test/Cora-windows-x64.exe", size: 110 },
+      { name: "SHA256SUMS.txt", browser_download_url: "https://example.test/SHA256SUMS.txt", size: 10 },
+    ],
+  };
+  assert.equal(selectPlatformAsset(multi.assets, "linux", "x64")?.name, "Cora-linux-x64.AppImage");
+  assert.equal(selectPlatformAsset(multi.assets, "win32", "x64")?.name, "Cora-windows-x64.exe");
+  const dec = decodeRelease(multi, { platform: "linux", arch: "x64" });
+  assert.equal(dec.checksumsUrl, "https://example.test/SHA256SUMS.txt");
+
+  const buf = Buffer.from("cora-release-binary");
+  const digest = createHash("sha256").update(buf).digest("hex");
+  const sums = parseSha256Sums(`${digest}  Cora-linux-x64.AppImage\n`);
+  assert.equal(verifySha256(buf, sums.get("Cora-linux-x64.AppImage")), true);
+  assert.equal(verifySha256(Buffer.from("tampered"), sums.get("Cora-linux-x64.AppImage")), false);
+});
+
+test("SpaceStorage keeps tokens encrypted and never writes plaintext tokens into connections.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cora-desktop-store-"));
+  try {
+    const store = new SpaceStorage({ dir });
+    const secretToken = "cora_app_0123456789abcdef.SecretTokenValueMustNotBePlaintext12345678901";
+    store.saveConnection({ server: "https://notseb.usecora.space", spaceName: "notseb", userName: "Seb", email: "seb@example.com", deviceId: "0123456789abcdef" }, secretToken);
+    const metaRaw = readFileSync(join(dir, "connections.json"), "utf8");
+    const secRaw = readFileSync(join(dir, "secrets.enc"), "utf8");
+    assert.ok(!metaRaw.includes(secretToken), "connections.json must never contain tokens");
+    assert.ok(!secRaw.includes(secretToken), "secrets.enc must be encrypted");
+    assert.equal(store.getToken("https://notseb.usecora.space"), secretToken);
+    store.removeConnection("https://notseb.usecora.space");
+    assert.equal(store.getToken("https://notseb.usecora.space"), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("LocalSpace generates settings, upgrades older spaces without clobbering, and builds Linux systemd + Windows WSL2 configs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cora-desktop-local-"));
+  try {
+    const mgr = new LocalSpaceManager({ root: dir, platform: "linux" });
+    const initial = { ADMIN_PASSWORD: "keep-my-password", SESSION_KEY: "keep-my-session", CUSTOM_FLAG: "yes" };
+    mgr.writeEnv(initial);
+    const upgraded = await mgr.completeOlderSpace({ startBrain: false });
+    assert.equal(upgraded.upgraded, true);
+    assert.ok(upgraded.added.includes("VAPID_KEY"));
+    assert.ok(upgraded.added.includes("BRAIN_DATABASE_URL"));
+    const after = mgr.readEnv();
+    assert.equal(after.ADMIN_PASSWORD, "keep-my-password");
+    assert.equal(after.SESSION_KEY, "keep-my-session");
+    assert.equal(after.CUSTOM_FLAG, "yes");
+    const access = parseBrainAccess(after.BRAIN_DATABASE_URL);
+    assert.ok(access && access.port >= 5442 && access.password.length === 48);
+
+    const args = brainRunArgs(5442);
+    assert.ok(args.includes(BRAIN_CONTAINER));
+    assert.ok(args.includes(`POSTGRES_USER=${BRAIN_USER}`));
+    assert.ok(args.includes(`POSTGRES_DB=${BRAIN_DATABASE}`));
+    assert.ok(args.includes("127.0.0.1:5442:5432"));
+
+    const unit = systemdUnit({ nodeBin: "/usr/bin/node", serverEntry: "/opt/cora/src/main.js", envFile: "/tmp/env", workDir: "/opt/cora" });
+    assert.match(unit, /ExecStart=\/usr\/bin\/node \/opt\/cora\/src\/main\.js/);
+    assert.match(unit, /Restart=always/);
+
+    const wsl = wslBootstrapScript({ serverDir: "/opt/cora" });
+    assert.match(wsl, /cora-brain-db/);
+    assert.match(wsl, /BRAIN_DATABASE_URL/);
+
+    const parsed = parseEnvFile(formatEnvFile(ensureSpaceEnv({}, { homeDir: "/tmp/h" }).env));
+    assert.equal(parsed.PORT, "4370");
+    assert.ok(brainURL("pw", 5442).startsWith("postgres://cora:pw@127.0.0.1:5442/"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PageBridge helpers normalize addresses, agent colors and plain JSON values", () => {
+  assert.equal(sanitizeAgentColor("#f2a93b"), "#f2a93b");
+  assert.equal(sanitizeAgentColor("javascript:alert(1)"), "#e8a33d");
+  assert.equal(normalizeBrowserAddress("127.0.0.1:8080/test"), "http://127.0.0.1:8080/test");
+  assert.equal(normalizeBrowserAddress("example.com"), "https://example.com");
+  assert.deepEqual(plainJson({ a: 1, b: [true, null, "x"] }), { a: 1, b: [true, null, "x"] });
+});

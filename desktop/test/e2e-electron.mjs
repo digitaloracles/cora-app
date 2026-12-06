@@ -1,0 +1,290 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { _electron as electron } from "playwright";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DESKTOP_DIR = resolve(__dirname, "..");
+
+const coraCheckout = resolve(process.argv[2] || process.env.CORA_SERVER_SRC || join(DESKTOP_DIR, "..", "..", "cora-not244"));
+const outDir = resolve(process.argv[3] || mkdtempSync(join(tmpdir(), "cora-desktop-e2e-out-")));
+const locale = process.env.CORA_LOCALE || "it";
+
+mkdirSync(outDir, { recursive: true });
+const dataDir = mkdtempSync(join(tmpdir(), "cora-desktop-e2e-profile-"));
+const logLines = [];
+const note = (msg) => { const line = `[e2e] ${msg}`; logLines.push(line); console.log(line); };
+
+const { knowledgeWorld } = await import(pathToFileURL(join(coraCheckout, "test", "knowledge-fixtures.js")).href);
+const { executeTool } = await import(pathToFileURL(join(coraCheckout, "src", "tools.js")).href);
+
+// 1. Start a real Cora server with fixture agents, quotas, plans and choices.
+const f = await knowledgeWorld();
+const store = f.app.store;
+// Subscription quota reading for Alice
+const sub = store.createSubscription({ provider: "claude", label: "Claude Max", connectedBy: { id: f.alice.user.id, name: "alice" } });
+store.updateSubscription(sub.id, { status: "ready", email: "alice@example.com", plan: "max" });
+store.setValue(`subscriptionUsage:${sub.id}`, {
+  identity: f.app.subscriptions.usage.identity(store.subscription(sub.id)),
+  state: "ready",
+  fetchedAt: new Date().toISOString(),
+  windows: [
+    { id: "five_hour", kind: "session", group: "", usedPercent: 34, resetsAt: new Date(Date.now() + 3600000).toISOString(), minutes: null },
+    { id: "seven_day", kind: "weekly", group: "", usedPercent: 84, resetsAt: new Date(Date.now() + 86400000).toISOString(), minutes: null },
+  ],
+  balances: [],
+});
+
+const buzz = store.createAgent({ name: "Buzz", brainOwnerId: f.alice.user.id, tools: false, enabled: true, color: "#f2a93b", model: "claude/claude-opus-5-5", subscriptionId: sub.id });
+const ada = store.createAgent({ name: "Ada", brainOwnerId: f.alice.user.id, tools: false, enabled: false, color: "#60a5fa", model: "claude/claude-opus-5-5", subscriptionId: sub.id });
+const hidden = store.createAgent({ name: "BobPrivate", brainOwnerId: f.bob.user.id, tools: false, enabled: true });
+
+for (const [agent, tokens] of [[buzz, [42000, 6100]], [ada, [18000, 2500]]]) {
+  const done = f.app.traces.start({ agentId: agent.id, kind: "chat", channelId: `web-${agent.id}`, model: agent.model });
+  done.add({ type: "thinking", text: `${agent.name} completed prior check` });
+  done.spent({ in: tokens[0], out: tokens[1] });
+  done.finish({ status: "ok", output: "done" });
+}
+
+// Active plan for Buzz (will be closed from the app with confirmation)
+const planChannel = "800000000000000246";
+let plan = store.plans.create(planChannel, buzz.id, { name: "Desktop Linux & Windows E2E", items: ["Connect space", "Verify app_browser", "Close plan"] });
+plan = store.plans.change(planChannel, buzz.id, "advance", { ...plan, step: 1 });
+
+// Owner question for Buzz
+await f.app.orchestrator.askOwner(store.agent(buzz.id), { question: "Promote desktop build now?", choices: ["Now", "Later"] }, { channelId: `web-${buzz.id}` });
+
+// 2. Start a local target web page for app_browser interaction AND a mock release feed for update verification.
+const fakeBinary = Buffer.from("cora-update-artifact-bytes");
+const fakeSha = createHash("sha256").update(fakeBinary).digest("hex");
+const auxServer = http.createServer((req, res) => {
+  if (req.url === "/demo") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html><head><title>Cora Browser Target</title><style>
+      body{font-family:system-ui,sans-serif;padding:32px;background:#111318;color:#f4f4f6}
+      input{padding:8px 12px;border-radius:8px;border:1px solid #333;background:#1b1d24;color:#fff;font-size:15px}
+      button{padding:8px 16px;border-radius:8px;border:0;background:#f2a93b;color:#15130f;font-weight:700;margin-left:8px;cursor:pointer}
+      #out{margin-top:18px;font-size:16px;color:#4ade80}
+    </style></head><body>
+      <h1>Agent Browser Demo</h1>
+      <p>Driven by Cora app_browser on ${process.platform}.</p>
+      <form id="f"><input id="q" aria-label="Note" placeholder="Write note" /><button type="submit" id="go">Apply note</button></form>
+      <div id="out">Waiting…</div>
+      <script>
+        document.getElementById('f').addEventListener('submit', function(e){
+          e.preventDefault();
+          document.getElementById('out').textContent = 'Submitted: ' + document.getElementById('q').value;
+        });
+      </script>
+    </body></html>`);
+    return;
+  }
+  if (req.url === "/releases/latest") {
+    const base = `http://127.0.0.1:${auxServer.address().port}`;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      tag_name: "v9.9.9",
+      name: "Cora v9.9.9",
+      html_url: `${base}/releases/v9.9.9`,
+      published_at: new Date().toISOString(),
+      draft: false,
+      prerelease: false,
+      assets: [
+        { name: "Cora-linux-x64.AppImage", browser_download_url: `${base}/bin`, size: fakeBinary.length },
+        { name: "Cora-windows-x64.exe", browser_download_url: `${base}/bin`, size: fakeBinary.length },
+        { name: "SHA256SUMS.txt", browser_download_url: `${base}/sums`, size: 100 },
+      ],
+    }));
+    return;
+  }
+  if (req.url === "/sums") {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`${fakeSha}  Cora-linux-x64.AppImage\n${fakeSha}  Cora-windows-x64.exe\n`);
+    return;
+  }
+  res.writeHead(200);
+  res.end(fakeBinary);
+});
+await new Promise((resolveListen) => auxServer.listen(0, "127.0.0.1", resolveListen));
+const auxBase = `http://127.0.0.1:${auxServer.address().port}`;
+note(`Cora server: ${f.base} · Aux server: ${auxBase}`);
+
+let electronApp = null;
+const consoleErrors = [];
+
+try {
+  // Launch real Electron app
+  const args = [
+    DESKTOP_DIR,
+    "--data-dir", dataDir,
+    "--locale", locale,
+    "--version-override", "0.0.1",
+    "--open-popover",
+  ];
+  if (process.platform === "linux") args.push("--no-sandbox", "--disable-gpu-sandbox");
+
+  electronApp = await electron.launch({
+    args,
+    env: {
+      ...process.env,
+      CORA_UPDATE_FEED: `${auxBase}/releases/latest`,
+      CORA_DATA_DIR: dataDir,
+      CORA_LOCALE: locale,
+      CORA_APP_VERSION: "0.0.1",
+    },
+    timeout: 45000,
+  });
+
+  // Identify main window vs popover window
+  const waitWindows = async () => {
+    for (let i = 0; i < 40; i += 1) {
+      const wins = electronApp.windows();
+      if (wins.length >= 2) return wins;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return electronApp.windows();
+  };
+  const wins = await waitWindows();
+  const mainWin = wins.find((w) => w.url().includes("window.html")) || wins[0];
+  const popWin = wins.find((w) => w.url().includes("popover.html")) || null;
+  assert.ok(mainWin, "main window opened");
+  mainWin.on("pageerror", (err) => consoleErrors.push(`main pageerror: ${err.message}`));
+  mainWin.on("console", (msg) => { if (msg.type() === "error") consoleErrors.push(`main console.error: ${msg.text()}`); });
+  if (popWin) {
+    popWin.on("pageerror", (err) => consoleErrors.push(`popover pageerror: ${err.message}`));
+    popWin.on("console", (msg) => { if (msg.type() === "error") consoleErrors.push(`popover console.error: ${msg.text()}`); });
+  }
+
+  await mainWin.waitForSelector("#space-addr", { timeout: 15000 });
+  note("Main window loaded on Connect view");
+
+  // Verify update chip detected v9.9.9 over 0.0.1
+  await mainWin.waitForSelector(".update-chip", { timeout: 15000 });
+  const chipText = await mainWin.textContent(".update-chip");
+  assert.match(chipText, /9\.9\.9/, `update chip shows v9.9.9: ${chipText}`);
+  note(`Update chip verified: ${chipText}`);
+
+  // 3. Pair via real cora://connect link (unsolicited -> must ask confirmation!)
+  const pairing = await f.request(f.alice, "/api/app/pairings", { method: "POST", body: {} });
+  assert.equal(pairing.status, 201);
+  await mainWin.fill("#connect-link", pairing.data.link);
+  await mainWin.click('#direct-link-form button[type="submit"]');
+  await mainWin.waitForSelector("#unreq-accept", { timeout: 10000 });
+  note("Unsolicited cora://connect confirmation dialog appeared");
+  await mainWin.click("#unreq-accept");
+
+  // Wait for Live view to show Buzz and verify storage encryption
+  await mainWin.click('[data-mode="live"]');
+  await mainWin.waitForSelector('[data-agent]', { timeout: 15000 });
+  const liveText = await mainWin.textContent("#main-pane");
+  assert.ok(liveText.includes("Buzz"), "Buzz appears in Live view");
+  assert.ok(liveText.includes("Ada"), "Ada appears in Live view");
+  assert.ok(!liveText.includes("BobPrivate"), "Bob's private agent never appears");
+  const connJson = readFileSync(join(dataDir, "cora-state", "connections.json"), "utf8");
+  assert.ok(!connJson.includes("cora_app_"), "connections.json holds no plaintext device token");
+  note("Pairing + tenant isolation + encrypted token storage verified");
+
+  // 4. Stream real live reasoning steps via SSE and verify they render without refresh
+  const trace = f.app.traces.start({ agentId: buzz.id, kind: "chat", channelId: `web-${buzz.id}`, model: "claude/claude-opus-5-5" });
+  trace.goal = "Check Linux and Windows desktop E2E";
+  await new Promise((r) => setTimeout(r, 800));
+  trace.add({ type: "thinking", text: "Verifying live reasoning stream in Electron" });
+  trace.add({ type: "tool", name: "app_browser", args: { action: "open" }, result: "ok" });
+  await mainWin.waitForFunction(() => document.body.innerText.includes("Verifying live reasoning stream in Electron"), { timeout: 15000 });
+  await mainWin.screenshot({ path: join(outDir, "01-live.png") });
+  note("Live SSE reasoning stream verified and 01-live.png captured");
+
+  // Capture popover screenshot too (showing working agent + update banner + question + quota)
+  if (popWin) {
+    await popWin.waitForFunction(() => document.body.innerText.includes("Buzz") && document.body.innerText.includes("9.9.9"), { timeout: 15000 });
+    await popWin.screenshot({ path: join(outDir, "05-popover.png") });
+    note("Popover verified and 05-popover.png captured");
+  }
+
+  // 5. Answer owner question from the app UI
+  await mainWin.waitForSelector('[data-answer-choice]', { timeout: 10000 });
+  await mainWin.click('[data-answer-choice][data-choice-index="1"]');
+  await mainWin.waitForFunction(() => !document.body.innerText.includes("Promote desktop build now?"), { timeout: 10000 });
+  const said = f.app.orchestrator.state(`web-${buzz.id}`).history.find((item) => item.kind === "owner" && item.choiceFor === buzz.id);
+  assert.equal(said?.content, "Later", "owner choice reached Cora server");
+  note("Owner question answered from desktop app");
+
+  // 6. Plans view: inspect active plan and close it with confirmation at displayed revision
+  await mainWin.click('[data-mode="plans"]');
+  await mainWin.waitForSelector('[data-close-plan]', { timeout: 10000 });
+  await mainWin.screenshot({ path: join(outDir, "02-plans.png") });
+  await mainWin.click('[data-close-plan]');
+  await mainWin.waitForSelector("#close-plan-confirm", { timeout: 5000 });
+  await mainWin.click("#close-plan-confirm");
+  await mainWin.waitForFunction(() => !document.querySelector('[data-close-plan]'), { timeout: 10000 });
+  const serverPlans = store.plans.list(planChannel);
+  assert.equal(serverPlans[0].status, "closed", "plan closed on server");
+  note("Plan closed with confirmation and 02-plans.png captured");
+
+  // 7. End-to-end app_browser driven by the real Cora server with visible agent cursor!
+  const ctx = {
+    agent: store.agent(buzz.id),
+    store,
+    appPages: f.app.appPages,
+    boxes: null,
+    channelId: `web-${buzz.id}`,
+    requester: { kind: "owner", id: f.alice.user.id, name: f.alice.user.name },
+  };
+  const openRes = await executeTool({ name: "app_browser", args: { action: "open", url: `${auxBase}/demo`, from: "mac" } }, ctx);
+  assert.ok(!openRes.text.startsWith("error:"), `app_browser open failed: ${openRes.text}`);
+  const readRes = await executeTool({ name: "app_browser", args: { action: "read" } }, ctx);
+  assert.ok(!readRes.text.startsWith("error:"), `app_browser read failed: ${readRes.text}`);
+  const readData = JSON.parse(readRes.text);
+  assert.equal(readData.title, "Cora Browser Target");
+  const inputControl = readData.controls.find((c) => c.tag === "input");
+  const buttonControl = readData.controls.find((c) => c.tag === "button");
+  assert.ok(inputControl && buttonControl, `expected input and button refs: ${JSON.stringify(readData.controls)}`);
+
+  const typeRes = await executeTool({ name: "app_browser", args: { action: "type", ref: inputControl.ref, text: "Hello from Electron E2E" } }, ctx);
+  assert.ok(!typeRes.text.startsWith("error:"), `app_browser type failed: ${typeRes.text}`);
+  const clickRes = await executeTool({ name: "app_browser", args: { action: "click", ref: buttonControl.ref } }, ctx);
+  assert.ok(!clickRes.text.startsWith("error:"), `app_browser click failed: ${clickRes.text}`);
+
+  const evalRes = await executeTool({ name: "app_browser", args: { action: "eval", script: "document.getElementById('out').textContent" } }, ctx);
+  assert.equal(evalRes.text, "Submitted: Hello from Electron E2E", "DOM updated by agent click");
+
+  const cursorCheck = await executeTool({ name: "app_browser", args: { action: "eval", script: "Boolean(document.getElementById('__cora_agent_cursor'))" } }, ctx);
+  assert.equal(cursorCheck.text, "true", "visible agent cursor element is mounted in the browser page");
+  const snapRes = await executeTool({ name: "app_browser", args: { action: "snapshot" } }, ctx);
+  assert.ok(snapRes.image && snapRes.image.length > 500, "app_browser snapshot returned real PNG");
+  writeFileSync(join(outDir, "app-browser-snapshot.png"), Buffer.from(snapRes.image, "base64"));
+  await mainWin.screenshot({ path: join(outDir, "03-browser-agent.png") });
+  note("app_browser open/read/type/click/eval/snapshot verified with real agent cursor");
+
+  const closeRes = await executeTool({ name: "app_browser", args: { action: "close" } }, ctx);
+  assert.ok(!closeRes.text.startsWith("error:"), `app_browser close failed: ${closeRes.text}`);
+
+  // 8. Local Space wizard view screenshot
+  await mainWin.click('[data-mode="local"]');
+  await mainWin.waitForSelector("#local-create-btn", { timeout: 10000 });
+  await mainWin.screenshot({ path: join(outDir, "04-local-space.png") });
+  note("Local Space view verified and 04-local-space.png captured");
+
+  // 9. Revoking device from server is detected cleanly
+  const devicesRes = await f.request(f.alice, "/api/app/devices");
+  assert.equal(devicesRes.data.devices.length, 1);
+  assert.equal((await f.request(f.alice, `/api/app/devices/${devicesRes.data.devices[0].id}`, { method: "DELETE" })).status, 200);
+  await mainWin.click('[data-mode="panel"]');
+  await mainWin.click('[data-action="refresh"]');
+  await mainWin.waitForSelector("#reconnect-btn", { timeout: 10000 });
+  note("Device revocation cleanly detected");
+
+  assert.deepEqual(consoleErrors, [], `Unexpected renderer errors: ${consoleErrors.join("; ")}`);
+  trace.finish({ status: "ok", output: "done" });
+  note("ELECTRON E2E PASS");
+} finally {
+  writeFileSync(join(outDir, "e2e-electron.log"), logLines.join("\n") + "\n");
+  if (electronApp) await electronApp.close().catch(() => {});
+  auxServer.close();
+  await f.close().catch(() => {});
+  rmSync(dataDir, { recursive: true, force: true });
+}
