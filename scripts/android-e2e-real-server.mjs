@@ -206,21 +206,27 @@ try {
   assert.ok(pairedXml.includes("Ada"), "Ada loaded from real Cora server");
   assert.ok(!pairedXml.includes("BobPrivate"), "Bob's private agent never leaks to Alice's phone");
 
-  // 4. Verify real /app/v1/push with provider: "fcm" against live Cora server (debug hook)
+  // 4. Verify real /app/v1/push with provider: "fcm" against live Cora server
+  // When google-services.json is bundled and Play Services issues a real FCM token, accept it directly;
+  // otherwise inject the debug test token so CI stays deterministic even offline.
   const testFcmToken = "fcm_e2e_token_0123456789abcdef_real_server_check";
-  adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--es", "cora_test_fcm_token", testFcmToken);
-  let fcmRegistered = null;
-  for (let i = 0; i < 20; i += 1) {
-    await sleep(500);
-    const storedDevices = store.value("appDevices", []);
-    fcmRegistered = storedDevices.find((d) => d.push?.provider === "fcm" && d.push?.token === testFcmToken);
-    if (fcmRegistered) break;
+  let fcmRegistered = store.value("appDevices", []).find((d) => d.push?.provider === "fcm" && typeof d.push?.token === "string" && d.push.token.length >= 20);
+  if (!fcmRegistered) {
+    adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--es", "cora_test_fcm_token", testFcmToken);
+    for (let i = 0; i < 20; i += 1) {
+      await sleep(500);
+      const storedDevices = store.value("appDevices", []);
+      fcmRegistered = storedDevices.find((d) => d.push?.provider === "fcm" && typeof d.push?.token === "string" && d.push.token.length >= 20);
+      if (fcmRegistered) break;
+    }
   }
   assert.ok(fcmRegistered, "Android app registered provider=fcm token via POST /app/v1/push on real Cora server");
+  const observedFcmToken = fcmRegistered.push.token;
+  const fcmSource = observedFcmToken === testFcmToken ? "debug hook" : `real Firebase (len=${observedFcmToken.length})`;
   const devices = (await f.request(f.alice, "/api/app/devices")).data.devices;
   assert.equal(devices.length, 1, "Android device registered on Cora server");
   assert.equal(devices[0].notifications, true, "Device shows notifications=true after FCM registration");
-  console.log("[android-e2e] Real /app/v1/push (provider=fcm) verified on live Cora server");
+  console.log(`[android-e2e] Real /app/v1/push (provider=fcm, source=${fcmSource}) verified on live Cora server`);
 
   // Verify on-disk SharedPreferences: encrypted Keystore file only, zero plaintext fallback, zero plaintext secrets
   const prefsFiles = adb("shell", "run-as", pkg, "ls", "shared_prefs");
@@ -228,8 +234,8 @@ try {
   assert.ok(!prefsFiles.includes("cora_spaces_secrets_fallback"), "Plaintext fallback prefs file must never exist");
   const metaXml = adb("shell", "run-as", pkg, "cat", "shared_prefs/cora_spaces_meta.xml");
   const secretXml = adb("shell", "run-as", pkg, "cat", "shared_prefs/cora_spaces_secrets.xml");
-  assert.ok(!metaXml.includes(testFcmToken) && !metaXml.includes("cora_app_"), "Metadata prefs must not store plaintext tokens");
-  assert.ok(!secretXml.includes(testFcmToken) && !secretXml.includes("cora_app_"), "Encrypted prefs must encrypt tokens at rest (no plaintext in XML)");
+  assert.ok(!metaXml.includes(observedFcmToken) && !metaXml.includes(testFcmToken) && !metaXml.includes("cora_app_"), "Metadata prefs must not store plaintext tokens");
+  assert.ok(!secretXml.includes(observedFcmToken) && !secretXml.includes(testFcmToken) && !secretXml.includes("cora_app_"), "Encrypted prefs must encrypt tokens at rest (no plaintext in XML)");
   console.log("[android-e2e] Keystore encryption at rest verified on device shared_prefs");
 
   screencap("real-server-agents");
@@ -255,7 +261,7 @@ try {
     await sleep(800);
     const storedDevices = store.value("appDevices", []);
     if (!fcmResynced) {
-      fcmResynced = storedDevices.find((d) => d.push?.provider === "fcm" && d.push?.token === testFcmToken);
+      fcmResynced = storedDevices.find((d) => d.push?.provider === "fcm" && typeof d.push?.token === "string" && d.push.token.length >= 20);
     }
     restoredXml = dumpUi();
     if (restoredXml.includes("Agents") || restoredXml.includes("Agenti")) {

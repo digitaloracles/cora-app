@@ -100,34 +100,47 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
+fun verifyReleaseArchiveDex(archive: java.io.File, label: String) {
+    val forbidden = listOf(
+        "cora_test_fcm_token",
+        "cora_demo_locale",
+        "cora_demo_tab",
+        "cora_demo",
+        "cora_spaces_secrets_fallback",
+        "Promote Android build to Internal track",
+    )
+    val hits = mutableListOf<String>()
+    var dexCount = 0
+    ZipFile(archive).use { zf ->
+        zf.entries().asSequence().filter { it.name.endsWith(".dex") }.forEach { entry ->
+            dexCount += 1
+            val latin1 = String(zf.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
+            for (needle in forbidden) {
+                if (latin1.contains(needle)) {
+                    hits += "${entry.name}:$needle"
+                }
+            }
+        }
+    }
+    check(dexCount > 0) { "No DEX files found inside $label (${archive.name})" }
+    check(hits.isEmpty()) { "Forbidden debug/fallback strings found in $label (${archive.name}): $hits" }
+    logger.lifecycle("Verified $dexCount DEX files in $label (${archive.name}): zero debug hooks or plaintext fallback")
+}
+
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     doLast {
         val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
         val apk = releaseDir.listFiles()?.firstOrNull { it.extension == "apk" }
             ?: error("No release APK found in $releaseDir")
-        val forbidden = listOf(
-            "cora_test_fcm_token",
-            "cora_demo_locale",
-            "cora_demo_tab",
-            "cora_demo",
-            "cora_spaces_secrets_fallback",
-            "Promote Android build to Internal track",
-        )
-        val hits = mutableListOf<String>()
-        var dexCount = 0
-        ZipFile(apk).use { zf ->
-            zf.entries().asSequence().filter { it.name.endsWith(".dex") }.forEach { entry ->
-                dexCount += 1
-                val latin1 = String(zf.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
-                for (needle in forbidden) {
-                    if (latin1.contains(needle)) {
-                        hits += "${entry.name}:$needle"
-                    }
-                }
-            }
-        }
-        check(dexCount > 0) { "No DEX files found inside ${apk.name}" }
-        check(hits.isEmpty()) { "Forbidden debug/fallback strings found in release APK ${apk.name}: $hits" }
-        logger.lifecycle("Verified $dexCount DEX files in ${apk.name}: zero debug hooks or plaintext fallback")
+        verifyReleaseArchiveDex(apk, "release APK")
+    }
+}
+
+tasks.matching { it.name == "bundleRelease" }.configureEach {
+    doLast {
+        val bundleDir = layout.buildDirectory.dir("outputs/bundle/release").get().asFile
+        val aab = bundleDir.listFiles()?.firstOrNull { it.extension == "aab" }
+            ?: error("No release AAB found in $bundleDir")
+        verifyReleaseArchiveDex(aab, "release AAB")
     }
 }
