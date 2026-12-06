@@ -13,6 +13,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { compareVersions, decodeRelease, detectLinuxInstallKind, downloadAndVerifyUpdate, installVerifiedUpdate, parseSha256Sums, parseVersion, selectChecksumsAsset, selectPlatformAsset, verifySha256 } from "../src/core/updates.mjs";
 import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, brainRunArgs, brainURL, checkSystemdUnitStatus, downloadVerifiedWslRootfs, ensureSpaceEnv, formatEnvFile, inspectDockerResources, parseBrainAccess, parseEnvFile, resolveBundledServerDir, systemdUnit, windowsPathToWslPath, wslBootstrapScript } from "../src/core/local-space.mjs";
 import { normalizeBrowserAddress, plainJson, sanitizeAgentColor } from "../src/main/page-bridge.mjs";
+import { describeLocalSpaceView } from "../src/core/local-space-view.mjs";
+import { t } from "../src/core/i18n.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(__dirname, "..", "..", "Tests", "CoraKitTests", "Fixtures");
@@ -308,13 +310,13 @@ test("Linux status distinguishes systemd active vs detached running and reports 
       if (args.includes("is-enabled")) return { stdout: "enabled\n" };
       return { stdout: "" };
     }, unitFile);
-    assert.deepEqual(activeStatus, { installed: true, active: true, enabled: true, available: true });
+    assert.deepEqual(activeStatus, { installed: true, active: true, enabled: true, available: true, state: "active" });
 
     const detachedStatus = await checkSystemdUnitStatus(async () => {
       const err = new Error("Failed to connect to bus: No medium found");
       throw err;
     }, unitFile);
-    assert.deepEqual(detachedStatus, { installed: true, active: false, enabled: false, available: false });
+    assert.deepEqual(detachedStatus, { installed: true, active: false, enabled: false, available: false, state: "unavailable" });
 
     const dockerRes = await inspectDockerResources(async (_cmd, args) => {
       if (args[0] === "inspect") return { stdout: "true\n" };
@@ -473,5 +475,95 @@ test("LocalSpaceManager resolves bundled server, auto-imports verified Ubuntu WS
   } finally {
     rootfsServer.close();
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("LocalSpace view starts in loading/unknown state before status() resolves and reports real systemd states", async () => {
+  const trEn = (key, vars) => t(key, vars, "en");
+  const trIt = (key, vars) => t(key, vars, "it");
+
+  // Null status -> loading state, zero optimistic values
+  for (const platform of ["linux", "win32"]) {
+    const loadingEn = describeLocalSpaceView(null, { platform, tr: trEn });
+    assert.equal(loadingEn.state, "loading");
+    assert.equal(loadingEn.canAct, false);
+    assert.deepEqual(loadingEn.cards, []);
+    assert.match(loadingEn.loadingLabel, /Checking local environment/);
+    const serialized = JSON.stringify(loadingEn);
+    assert.doesNotMatch(serialized, /Configured|Detached|Not created|Docker required|Not installed/);
+
+    const loadingIt = describeLocalSpaceView(null, { platform, tr: trIt });
+    assert.equal(loadingIt.state, "loading");
+    assert.match(loadingIt.loadingLabel, /Verifica ambiente locale/);
+  }
+
+  // Real checkSystemdUnitStatus reads systemctl --user is-active output (active / failed / inactive / unavailable)
+  const dir = mkdtempSync(join(tmpdir(), "cora-systemd-state-"));
+  try {
+    const unitFile = join(dir, "cora-local.service");
+    writeFileSync(unitFile, "[Unit]\nDescription=Test\n");
+
+    const activeRes = await checkSystemdUnitStatus(async (_cmd, args) => {
+      if (args.includes("is-active")) return { stdout: "active\n" };
+      if (args.includes("is-enabled")) return { stdout: "enabled\n" };
+      throw new Error("unexpected");
+    }, unitFile);
+    assert.equal(activeRes.active, true);
+    assert.equal(activeRes.enabled, true);
+    assert.equal(activeRes.available, true);
+    assert.equal(activeRes.state, "active");
+
+    const failedRes = await checkSystemdUnitStatus(async (_cmd, args) => {
+      if (args.includes("is-active")) {
+        const err = new Error("failed");
+        err.stdout = "failed\n";
+        throw err;
+      }
+      return { stdout: "enabled\n" };
+    }, unitFile);
+    assert.equal(failedRes.active, false);
+    assert.equal(failedRes.available, true);
+    assert.equal(failedRes.state, "failed");
+
+    const noBusRes = await checkSystemdUnitStatus(async () => {
+      const err = new Error("Failed to connect to bus: No medium found");
+      err.stderr = "Failed to connect to bus: No medium found";
+      throw err;
+    }, unitFile);
+    assert.equal(noBusRes.installed, true);
+    assert.equal(noBusRes.active, false);
+    assert.equal(noBusRes.available, false);
+    assert.equal(noBusRes.state, "unavailable");
+
+    // Verify view-model reflects each real systemd state honestly
+    const makeLinuxStatus = (systemd, running = false) => ({
+      platform: "linux",
+      exists: true,
+      root: "/tmp/cora-local",
+      port: 4370,
+      running,
+      serverBundled: true,
+      docker: { ready: true, version: "28.0.0" },
+      brain: { exists: true, running },
+      box: { ready: true, hash: "abc" },
+      systemd,
+      engines: {},
+    });
+
+    const unitCard = (v) => v.cards.find((c) => c.id === "local-unit-status")?.value;
+    assert.equal(unitCard(describeLocalSpaceView(makeLinuxStatus(activeRes, true), { platform: "linux", tr: trEn })), "Active (systemd)");
+    assert.equal(unitCard(describeLocalSpaceView(makeLinuxStatus(noBusRes, true), { platform: "linux", tr: trEn })), "Running (detached)");
+    assert.equal(unitCard(describeLocalSpaceView(makeLinuxStatus(failedRes, false), { platform: "linux", tr: trEn })), "Failed (systemd)");
+    assert.equal(unitCard(describeLocalSpaceView(makeLinuxStatus(noBusRes, false), { platform: "linux", tr: trEn })), "Stopped (no systemd bus)");
+    assert.equal(
+      unitCard(describeLocalSpaceView(makeLinuxStatus({ installed: true, active: false, enabled: true, available: true, state: "inactive" }, false), { platform: "linux", tr: trEn })),
+      "Inactive (systemd)",
+    );
+    assert.equal(
+      unitCard(describeLocalSpaceView(makeLinuxStatus({ installed: false, active: false, enabled: false, available: true, state: "not-installed" }, false), { platform: "linux", tr: trEn })),
+      "Not installed",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

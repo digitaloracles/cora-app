@@ -585,13 +585,22 @@ export async function checkSystemdUnitStatus(exec = execFileAsync, unitPath = ""
   let active = false;
   let enabled = false;
   let available = true;
+  let state = installed ? "inactive" : "not-installed";
   try {
     const { stdout } = await exec("systemctl", ["--user", "is-active", SYSTEMD_SERVICE], { timeout: 5000 });
-    active = stdout.trim() === "active";
+    const raw = String(stdout || "").trim().toLowerCase();
+    active = raw === "active";
+    state = raw || (installed ? "inactive" : "not-installed");
   } catch (error) {
+    const rawOut = String(error?.stdout || "").trim().toLowerCase();
     const msg = `${error?.stderr || ""} ${error?.stdout || ""} ${error?.message || ""}`;
     if (/failed to connect to bus|system has not been booted|no medium found|enoent|not found/i.test(msg)) {
       available = false;
+      state = "unavailable";
+    } else if (rawOut) {
+      state = rawOut;
+    } else {
+      state = installed ? "inactive" : "not-installed";
     }
     active = false;
   }
@@ -603,7 +612,7 @@ export async function checkSystemdUnitStatus(exec = execFileAsync, unitPath = ""
       enabled = false;
     }
   }
-  return { installed, active, enabled, available };
+  return { installed, active, enabled, available, state };
 }
 
 export async function checkWslStatus(exec = execFileAsync, platform = process.platform, { probeDistro = true } = {}) {

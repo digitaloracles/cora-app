@@ -194,25 +194,9 @@ class CoraDesktopApp {
     this.unrequestedLink = null;
     this.pairingState = { status: "idle", error: "" };
     this.updateState = { status: "idle", stage: "idle", release: null, dismissed: false, error: "", verifiedPath: "", installMode: "" };
-    const initialServerSrc = this.localSpace.resolveServerDir();
-    this.localStatus = {
-      platform: this.localSpace.platform,
-      exists: this.localSpace.exists(),
-      root: this.localSpace.root,
-      port: Number(this.localSpace.readEnv().PORT) || Number(process.env.CORA_LOCAL_PORT) || 4370,
-      running: false,
-      health: null,
-      serverBundled: Boolean(initialServerSrc),
-      serverSrc: initialServerSrc || "",
-      unitInstalled: false,
-      systemd: null,
-      serviceMode: "stopped",
-      brain: { exists: false, running: false },
-      box: { ready: false, hash: "" },
-      docker: null,
-      wsl: null,
-      engines: {},
-    };
+    this.localStatus = null;
+    this.localStatusError = "";
+    this._localStatusSeq = 0;
     this.localProgress = { busy: false, step: "", error: "" };
     this.browser = new SideBrowserManager({
       onChange: (removedTab) => {
@@ -432,6 +416,9 @@ class CoraDesktopApp {
     this.mode = mode;
     this.layoutViews();
     this.broadcastState();
+    if (mode === "local" && (this.localStatus !== null || this._localStatusSeq === 0)) {
+      this.refreshLocalStatus().catch(() => {});
+    }
   }
 
   toggleBrowser(open) {
@@ -721,9 +708,22 @@ class CoraDesktopApp {
   }
 
   async refreshLocalStatus() {
-    this.localStatus = await this.localSpace.status();
-    this.broadcastState();
-    return this.localStatus;
+    const seq = ++this._localStatusSeq;
+    try {
+      const status = await this.localSpace.status();
+      if (seq === this._localStatusSeq) {
+        this.localStatus = status;
+        this.localStatusError = "";
+        this.broadcastState();
+      }
+      return this.localStatus;
+    } catch (error) {
+      if (seq === this._localStatusSeq) {
+        this.localStatusError = error?.message || String(error);
+        this.broadcastState();
+      }
+      return this.localStatus;
+    }
   }
 
   async checkForUpdates() {
@@ -836,6 +836,7 @@ class CoraDesktopApp {
       unrequested: this.unrequestedLink ? { server: this.unrequestedLink.server, host: new URL(this.unrequestedLink.server).host } : null,
       update: this.updateState,
       localSpace: this.localStatus,
+      localStatusError: this.localStatusError,
       localProgress: this.localProgress,
       browser: {
         open: this.browser.open,

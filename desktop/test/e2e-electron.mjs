@@ -276,7 +276,9 @@ try {
 
   // 8. Local Space wizard view screenshot
   await mainWin.click('[data-mode="local"]');
-  await mainWin.waitForSelector("#local-create-btn", { timeout: 10000 });
+  await mainWin.waitForSelector("#local-create-btn", { timeout: 15000 });
+  assert.equal(await mainWin.locator('[data-local-state="ready"]').count(), 1, "Local space view must be in ready state");
+  assert.equal(await mainWin.locator("#local-status-loading").count(), 0, "Loading state must be gone when ready");
   await mainWin.screenshot({ path: join(outDir, "04-local-space.png") });
   note("Local Space view verified and 04-local-space.png captured");
 

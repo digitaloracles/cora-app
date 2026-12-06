@@ -1,4 +1,5 @@
 import { buildHeatmap, formatTokens, quotaLevel } from "../core/models.mjs";
+import { describeLocalSpaceView } from "../core/local-space-view.mjs";
 
 let state = null;
 let selectedAgentId = null;
@@ -406,89 +407,66 @@ function renderPlansView(pane, space) {
 function renderLocalView(pane) {
   const ls = state.localSpace;
   const prog = state.localProgress || { busy: false, step: "", error: "" };
-  const isWin = state.platform === "win32";
-  const engines = ls?.engines || {};
-  const statusLabel = ls?.running
-    ? tr("localRunning", { port: ls.port })
-    : (ls?.exists ? tr("localConfiguredStopped") : tr("localNotCreated"));
-  const primaryLabel = ls?.running
-    ? tr("openLocalPanel")
-    : (ls?.exists ? tr("startLocalSpace") : tr("setupLocalSpace"));
+  const view = describeLocalSpaceView(ls, {
+    platform: state.platform,
+    tr,
+    error: prog.error || state.localStatusError || "",
+  });
 
-  const linuxServiceLabel = ls?.systemd?.active
-    ? tr("localServiceSystemdActive")
-    : (ls?.running
-      ? tr("localServiceDetached")
-      : (ls?.unitInstalled ? tr("localServiceInstalledStopped") : tr("localServiceNotInstalled")));
-
-  const linuxBrainLabel = ls?.docker?.ready
-    ? (ls?.brain?.running ? tr("localBrainRunning") : tr("localBrainStopped"))
-    : tr("localDockerRequired");
-
-  const linuxBoxLabel = ls?.docker?.ready
-    ? (ls?.box?.ready ? tr("localBoxReady") : tr("localBoxNotBuilt"))
-    : tr("localDockerRequired");
-
-  const winWslLabel = ls?.wsl?.ready
-    ? (ls.wsl.hasCoraDistro ? tr("localWslCoraReady") : tr("localWslAutoImport"))
-    : tr("localWslRequired");
-
-  const winNodeLabel = ls?.wsl?.nodeReady
-    ? tr("localWslNodeReady", { version: ls.wsl.nodeVersion })
-    : (ls?.wsl?.ready ? tr("localWslNodeAuto") : tr("localWslRequiresWsl"));
-
-  const winDockerLabel = ls?.wsl?.dockerReady
-    ? `Docker ${ls.wsl.dockerVersion} · ${ls.wsl.brainRunning ? tr("localBrainRunning") : tr("localBrainStopped")}`
-    : (ls?.wsl?.ready
-      ? ((!ls.wsl.targetDistro || ls.wsl.hasCoraDistro || ls.wsl.isRoot) ? tr("localWslDockerAuto") : tr("localWslDockerOptional"))
-      : tr("localWslRequiresWsl"));
-
-  const cardsHtml = isWin
-    ? `
-      <div class="card"><div class="small muted">${esc(tr("localStatusLabel"))}</div><strong id="local-status-value">${esc(statusLabel)}</strong></div>
-      <div class="card"><div class="small muted">WSL2</div><strong id="local-wsl-status">${esc(winWslLabel)}</strong></div>
-      <div class="card"><div class="small muted">${esc(tr("localRuntimeLabel"))}</div><strong id="local-node-status">${esc(winNodeLabel)}</strong></div>
-      <div class="card"><div class="small muted">${esc(tr("localDockerBrainLabel"))}</div><strong id="local-brain-status">${esc(winDockerLabel)}</strong></div>
-      <div class="card"><div class="small muted">${esc(tr("localServerLabel"))}</div><strong>${esc(ls?.serverBundled ? tr("localServerBundled") : tr("localServerDownload"))}</strong></div>
-      <div class="card" style="grid-column:span 2"><div class="small muted">${esc(tr("localFolderLabel"))}</div><div class="mono small" style="word-break:break-word;overflow-wrap:anywhere">${esc(ls?.root || "")}</div></div>
-    `
-    : `
-      <div class="card"><div class="small muted">${esc(tr("localStatusLabel"))}</div><strong id="local-status-value">${esc(statusLabel)}</strong></div>
-      <div class="card"><div class="small muted">Docker</div><strong>${esc(ls?.docker?.ready ? `Docker ${ls.docker.version}` : tr("localDockerRequired"))}</strong></div>
-      <div class="card"><div class="small muted">${esc(tr("localServerLabel"))}</div><strong>${esc(ls?.serverBundled ? tr("localServerBundled") : tr("localServerDownload"))}</strong></div>
-      <div class="card"><div class="small muted">${esc(tr("localServiceLabel"))}</div><strong id="local-unit-status">${esc(linuxServiceLabel)}</strong></div>
-      <div class="card"><div class="small muted">${esc(tr("localBrainLabel"))}</div><strong id="local-brain-status">${esc(linuxBrainLabel)}</strong></div>
-      <div class="card"><div class="small muted">${esc(tr("localBoxLabel"))}</div><strong id="local-box-status">${esc(linuxBoxLabel)}</strong></div>
-      <div class="card" style="grid-column:span 2"><div class="small muted">${esc(tr("localFolderLabel"))}</div><div class="mono small" style="word-break:break-word;overflow-wrap:anywhere">${esc(ls?.root || "")}</div></div>
+  if (view.state === "loading") {
+    pane.innerHTML = `
+      <div class="page-pad" data-local-state="loading">
+        <div class="card" style="display:flex;flex-direction:column;gap:10px">
+          <h2 style="margin:0;font-size:18px">${esc(view.title)}</h2>
+          <div class="small muted">${esc(view.subtitle)}</div>
+          <div class="card" id="local-status-loading" role="status" aria-live="polite" style="display:flex;align-items:center;gap:8px;margin-top:4px">
+            <span class="dot idle" aria-hidden="true"></span>
+            <span class="small muted">${esc(view.loadingLabel)}</span>
+          </div>
+          ${view.error ? `<div class="small" id="local-error-msg" style="color:var(--level-critical);white-space:pre-wrap">${esc(view.error)}</div><div class="field-row"><button class="btn-subtle" id="local-refresh-btn">${esc(tr("refresh"))}</button></div>` : ""}
+        </div>
+      </div>
     `;
+    $("local-refresh-btn")?.addEventListener("click", () => window.coraDesktop.localSpaceStatus());
+    return;
+  }
+
+  const cardsHtml = view.cards.map((card) => {
+    const spanStyle = card.span ? ` style="grid-column:span ${card.span}"` : "";
+    const idAttr = card.id ? ` id="${esc(card.id)}"` : "";
+    const body = card.mono
+      ? `<div class="mono small"${idAttr} style="word-break:break-word;overflow-wrap:anywhere">${esc(card.value)}</div>`
+      : `<strong${idAttr}>${esc(card.value)}</strong>`;
+    return `<div class="card"${spanStyle}><div class="small muted">${esc(card.label)}</div>${body}</div>`;
+  }).join("");
 
   pane.innerHTML = `
-    <div class="page-pad">
+    <div class="page-pad" data-local-state="ready">
       <div class="card" style="display:flex;flex-direction:column;gap:10px">
-        <h2 style="margin:0;font-size:18px">${esc(isWin ? tr("localWinTitle") : tr("localLinuxTitle"))}</h2>
-        <div class="small muted">${esc(isWin ? tr("localWinSubtitle") : tr("localLinuxSubtitle"))}</div>
+        <h2 style="margin:0;font-size:18px">${esc(view.title)}</h2>
+        <div class="small muted">${esc(view.subtitle)}</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:4px">
           ${cardsHtml}
         </div>
-        ${isWin && ls?.wsl && !ls.wsl.ready ? `<div class="card small" id="local-prereq-hint" style="border-color:var(--level-warning);color:var(--text)">${esc(tr("localWslPrereqHint"))}</div>` : ""}
+        ${view.showWslHint ? `<div class="card small" id="local-prereq-hint" style="border-color:var(--level-warning);color:var(--ink)">${esc(tr("localWslPrereqHint"))}</div>` : ""}
         <div class="card">
           <div class="section-label">${esc(tr("localEnginesLabel"))}</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
-            ${Object.entries(engines).map(([name, path]) => `<span class="badge">${esc(name)}: ${esc(path ? tr("localEngineReady") : tr("localEngineMissing"))}</span>`).join("")}
+            ${view.engines.map((eng) => `<span class="badge">${esc(eng.label)}</span>`).join("")}
           </div>
         </div>
         ${prog.busy ? `<div class="small" id="local-progress-msg" style="color:var(--accent)">${esc(prog.step || "Working…")}</div>` : ""}
-        ${prog.error ? `<div class="small" id="local-error-msg" style="color:var(--level-critical);white-space:pre-wrap">${esc(prog.error)}</div>` : ""}
+        ${view.error ? `<div class="small" id="local-error-msg" style="color:var(--level-critical);white-space:pre-wrap">${esc(view.error)}</div>` : ""}
         <div class="field-row">
-          <button class="btn-primary" id="local-create-btn" ${prog.busy ? "disabled" : ""}>${esc(primaryLabel)}</button>
-          ${ls?.running ? `<button class="btn-subtle" id="local-stop-btn" ${prog.busy ? "disabled" : ""}>${esc(tr("stopLocalSpace"))}</button>` : ""}
+          <button class="btn-primary" id="local-create-btn" ${prog.busy ? "disabled" : ""}>${esc(view.primaryLabel)}</button>
+          ${ls.running ? `<button class="btn-subtle" id="local-stop-btn" ${prog.busy ? "disabled" : ""}>${esc(tr("stopLocalSpace"))}</button>` : ""}
           <button class="btn-subtle" id="local-refresh-btn" ${prog.busy ? "disabled" : ""}>${esc(tr("refresh"))}</button>
         </div>
       </div>
     </div>
   `;
   $("local-create-btn").addEventListener("click", () => {
-    if (ls?.running) window.coraDesktop.localSpaceOpen();
+    if (ls.running) window.coraDesktop.localSpaceOpen();
     else window.coraDesktop.localSpaceCreate();
   });
   $("local-stop-btn")?.addEventListener("click", () => window.coraDesktop.localSpaceStop());

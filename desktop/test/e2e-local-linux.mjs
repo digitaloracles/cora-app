@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,16 +99,48 @@ try {
   cleanEnv.CORA_LOCALE = "en";
   cleanEnv.ELECTRON_DISABLE_SECURITY_WARNINGS = "1";
 
+  // Wrap real docker once on PATH so the initial status() probe genuinely takes ~2.5s
+  // with zero production hooks, letting E2E assert the real loading/unknown initial UI state.
+  const realDockerBin = execFileSync("which", ["docker"], { encoding: "utf8" }).trim();
+  const slowBinDir = join(root, "slow-bin");
+  const slowOnceStamp = join(root, "slow-probe-once.stamp");
+  mkdirSync(slowBinDir, { recursive: true });
+  const dockerWrapper = join(slowBinDir, "docker");
+  writeFileSync(
+    dockerWrapper,
+    `#!/bin/sh\nif [ ! -f "${slowOnceStamp}" ]; then\n  : > "${slowOnceStamp}"\n  sleep 2.5\nfi\nexec "${realDockerBin}" "$@"\n`,
+    "utf8",
+  );
+  chmodSync(dockerWrapper, 0o755);
+
   electronApp = await electron.launch({
     executablePath: packagedBin,
     args: ["--no-sandbox", "--disable-gpu", "--data-dir", profileDir, "--locale", "en", "--mode", "local"],
-    env: cleanEnv,
+    env: { ...cleanEnv, PATH: `${slowBinDir}:${cleanEnv.PATH || ""}` },
   });
   const win = await electronApp.firstWindow();
-  await win.waitForSelector("#local-create-btn", { timeout: 20000 });
 
-  // Wait for packaged app local status probe and verify bundled server before clicking Create
-  await win.waitForFunction(() => (document.body.innerText || "").includes("Bundled"), { timeout: 15000 });
+  // 2a. Explicitly assert the initial unknown/loading state BEFORE status() resolves
+  await win.waitForSelector("#local-status-loading", { timeout: 15000 });
+  assert.equal(await win.locator("[data-local-state=\"loading\"]").count(), 1, "Local view must start in loading state");
+  assert.equal(await win.locator("#local-create-btn").count(), 0, "Create button must not render before status() resolves");
+  const loadingText = await win.locator("body").innerText();
+  assert.ok(loadingText.includes("Checking local environment"), `Expected loading copy before status(), got: ${loadingText}`);
+  for (const forbidden of ["Configured", "Detached", "Not created", "Docker required", "Not installed", "Download on setup"]) {
+    assert.ok(!loadingText.includes(forbidden), `Optimistic status "${forbidden}" leaked before status() resolved: ${loadingText}`);
+  }
+  await win.screenshot({ path: join(outDir, "local-space-loading.png") });
+  console.log("[local-e2e] Verified initial loading/unknown UI state before status() resolved (0 optimistic labels)");
+
+  // 2b. Once status() resolves, #local-create-btn mounts with real probed state immediately (no waitForFunction)
+  await win.waitForSelector("#local-create-btn", { timeout: 20000 });
+  assert.equal(await win.locator("[data-local-state=\"ready\"]").count(), 1, "Local view must transition to ready state");
+  assert.equal(await win.locator("#local-status-loading").count(), 0, "Loading card must disappear once ready");
+  const bodyBefore = await win.locator("body").innerText();
+  assert.ok(bodyBefore.includes("Bundled"), `Packaged app must detect its bundled server immediately on ready, got: ${bodyBefore}`);
+  assert.ok(bodyBefore.includes("Docker ") && !bodyBefore.includes("Docker required"), `Packaged app must report real Docker version immediately on ready, got: ${bodyBefore}`);
+  assert.ok(!bodyBefore.includes("Checking local environment"), "Loading copy must be gone once ready");
+  console.log("[local-e2e] Verified immediate ready transition with real bundled server & Docker status");
 
   // 3. Click "Create local space" in the real UI — NO test-spawned server!
   console.log("[local-e2e] Clicking Create local space inside packaged app (including cora-brain-db + cora-box)...");
@@ -210,7 +242,12 @@ try {
     stillUp = r.ok;
   } catch {}
   assert.equal(stillUp, false, "Local space stopped cleanly via UI Stop button");
-  console.log("[local-e2e] Local space UI Stop button PASS");
+  const stoppedUnitText = (await win2.locator("#local-unit-status").innerText()).trim();
+  assert.ok(
+    stoppedUnitText === "Inactive (systemd)" || stoppedUnitText === "Stopped (no systemd bus)",
+    `Stopped service status must reflect real systemd runtime state (not Installed), got: ${stoppedUnitText}`,
+  );
+  console.log(`[local-e2e] Local space UI Stop button PASS (service=${stoppedUnitText})`);
   console.log("PACKAGED LINUX LOCAL SPACE E2E PASS");
 } finally {
   if (electronApp) await electronApp.close().catch(() => {});
