@@ -4,3 +4,9 @@ build/
 *.xcodeproj
 DerivedData/
 .DS_Store
+
+# Desktop (Electron Linux/Windows)
+desktop/node_modules/
+desktop/dist/
+
+desktop/server-bundle/

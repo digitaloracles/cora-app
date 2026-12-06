@@ -92,3 +92,10 @@ English with Italian localization. Sentence case, short, no exclamation marks. C
 - **Thread and plan details**: each running turn in its own section (in a thread before the finished turns, in a plan after the checklist) headed by the live dot, «<agent> sta lavorando» and the elapsed time, steps newest first as they arrive; the finished turns follow and are read again whenever a turn starts or ends.
 
 - **iPhone Space tab**: the selected space’s panel fills the first tab. Only its own navigation appears at the bottom. A compact header switches spaces, opens Spaces management, and returns to the app tabs using the trailing close button.
+
+## Linux and Windows desktop (`desktop/`)
+
+Follows the exact same palette, typography scale, spacing, radii, and component hierarchy as macOS (`desktop/src/renderer/styles.css`):
+- System UI stack (`-apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif`) with `font-variant-numeric: tabular-nums`; monospace reserved for tool names, arguments, results, and `cora://` links.
+- Automatic light/dark semantic variables via `prefers-color-scheme`, identical quota threshold colors (`#22c55e`, `#f59e0b`, `#ef4444`), step tints, 5 px pill bars, 2 px agent-color working rings, 45% dimmed disabled agents, and `#F2A93B` amber heatmap.
+- 44 px window top bar (space selector, Panel / Live / Plans / Local space tabs, update chip, side browser toggle), 360 px tray popover, and split-pane Side Browser with isolated-world Eärendil spring cursor in the active agent's color.

@@ -32,3 +32,11 @@ Updates read the latest release, so every release must be a `v*` tag whose versi
 
 Secrets: `CORA_APP_DEVELOPER_ID_P12` (base64 PKCS#12 with the certificate, its private key and the Developer ID G2 intermediate) and `CORA_APP_DEVELOPER_ID_P12_PASSWORD`, also stored under the same names in hush on the Mac Pro. Notarization uses the team App Store Connect key in `ASC_KEY_P8`, `ASC_KEY_ID` and `ASC_ISSUER_ID`. A Developer ID certificate can only be created by the Account Holder on developer.apple.com: the API key cannot create it. `CORA_APP_SIGNING_P12` (the self-signed Cora certificate) is no longer used by CI.
 
+## Linux and Windows Desktop (`desktop/`)
+
+Shared Electron desktop app (`desktop/`) for Linux (`.AppImage`, `.deb`) and Windows (`NSIS .exe`), bundling the Cora server inside `resources/server` via `scripts/stage-server.mjs` and `extraResources`.
+
+- **Unit tests** (shared fixtures, SHA-256 verified auto-updater, downgrade rejection, Linux systemd + Windows WSL2 local space): `cd desktop && npm test`
+- **Remote + `app_browser` + verified update E2E** (Playwright Electron against a real `digitaloracles/cora` server, IT and EN): `cd desktop && CORA_LOCALE=it xvfb-run -a node test/e2e-electron.mjs ../cora /tmp/cora-e2e-it` (on Windows PowerShell: `$env:CORA_LOCALE="it"; node test/e2e-electron.mjs ..\cora $env:TEMP\cora-e2e-it`)
+- **Packaged Linux Local Space E2E** (stages `server-bundle`, builds `dist/linux-unpacked/cora` with bundled `resources/server`, launches the packaged app with no `CORA_SERVER_SRC`, clicks **Create local space** in the UI, verifies `cora-brain-db`, `cora-local.service`, `/healthz` while running and after app close, and older-space upgrade): `cd desktop && node test/e2e-local-linux.mjs ../cora`
+- **Packaging**: `cd desktop && npm run build:linux` (`.AppImage` + `.deb` with bundled server) and `cd desktop && npm run build:win` (`Cora-windows-x64.exe` with bundled server).
