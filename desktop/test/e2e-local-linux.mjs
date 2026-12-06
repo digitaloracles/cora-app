@@ -107,9 +107,8 @@ try {
   const win = await electronApp.firstWindow();
   await win.waitForSelector("#local-create-btn", { timeout: 20000 });
 
-  // Verify the packaged app detected its bundled server before clicking Create
-  const bodyBefore = await win.locator("body").innerText();
-  assert.ok(bodyBefore.includes("Bundled"), `Packaged app must detect its bundled server, got: ${bodyBefore}`);
+  // Wait for packaged app local status probe and verify bundled server before clicking Create
+  await win.waitForFunction(() => (document.body.innerText || "").includes("Bundled"), { timeout: 15000 });
 
   // 3. Click "Create local space" in the real UI — NO test-spawned server!
   console.log("[local-e2e] Clicking Create local space inside packaged app (including cora-brain-db + cora-box)...");

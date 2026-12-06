@@ -194,7 +194,25 @@ class CoraDesktopApp {
     this.unrequestedLink = null;
     this.pairingState = { status: "idle", error: "" };
     this.updateState = { status: "idle", stage: "idle", release: null, dismissed: false, error: "", verifiedPath: "", installMode: "" };
-    this.localStatus = null;
+    const initialServerSrc = this.localSpace.resolveServerDir();
+    this.localStatus = {
+      platform: this.localSpace.platform,
+      exists: this.localSpace.exists(),
+      root: this.localSpace.root,
+      port: Number(this.localSpace.readEnv().PORT) || Number(process.env.CORA_LOCAL_PORT) || 4370,
+      running: false,
+      health: null,
+      serverBundled: Boolean(initialServerSrc),
+      serverSrc: initialServerSrc || "",
+      unitInstalled: false,
+      systemd: null,
+      serviceMode: "stopped",
+      brain: { exists: false, running: false },
+      box: { ready: false, hash: "" },
+      docker: null,
+      wsl: null,
+      engines: {},
+    };
     this.localProgress = { busy: false, step: "", error: "" };
     this.browser = new SideBrowserManager({
       onChange: (removedTab) => {
