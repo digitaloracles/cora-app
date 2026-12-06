@@ -35,17 +35,18 @@ enum PanelSession {
     /// The version and build of the app that ran last, before this launch; nil on a first install.
     private(set) static var previousBuild: String?
 
-    /// On the first launch of a new version or build, empties the panel caches of every space before any panel loads.
+    /// On the first launch of a new version or build, empties the panel caches of every connected space before any panel loads.
     /// Panels wait for it with `ready()`. The previous build stays readable for future migrations of stored data.
+    /// The stores come from the saved connections: `fetchAllDataStoreIdentifiers` crashes when it runs before WebKit has started.
     static func prepareAfterUpdate(defaults: UserDefaults = .standard) {
         let info = Bundle.main.infoDictionary ?? [:]
         let installed = "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
         previousBuild = defaults.string(forKey: installedKey)
         guard previousBuild != installed else { return }
+        let ids = Storage.loadConnections().map(identifier)
         preparing = Task { @MainActor in
-            let ids: [UUID] = await withCheckedContinuation { done in WKWebsiteDataStore.fetchAllDataStoreIdentifiers { done.resume(returning: $0) } }
-            for id in ids { await dataStore(id).removeData(ofTypes: staleAfterUpdate, modifiedSince: .distantPast) }
             await WKWebsiteDataStore.default().removeData(ofTypes: staleAfterUpdate, modifiedSince: .distantPast)
+            for id in ids { await dataStore(id).removeData(ofTypes: staleAfterUpdate, modifiedSince: .distantPast) }
             defaults.set(installed, forKey: installedKey)
             NSLog("Cora: panel caches emptied after the update from %@ to %@ (%d spaces)", previousBuild ?? "a new install", installed, ids.count)
         }

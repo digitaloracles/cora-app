@@ -35,7 +35,7 @@ note(`MARK space ready, build ${await build()}, oldest app ${process.env.CORA_MI
 
 process.on("SIGUSR1", async () => {
   appendFileSync(join(coraPath, "web/app.js"), `\n// deploy ${Date.now()}\n`);
-  note(`MARK new panel build ${await build()}`);
+  note(`MARK new panel build, build ${await build()}`);
 });
 process.on("SIGUSR2", () => {
   process.env.CORA_MIN_APP_VERSION = process.env.CORA_RAISED_MIN_APP || "99.0.0";

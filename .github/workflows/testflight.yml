@@ -1,11 +1,11 @@
 name: TestFlight
 
 # Every v* tag on main uploads the iOS app to App Store Connect for TestFlight, with the tag as its version.
-# A push to a buzz/** branch that touches this workflow archives and signs for the App Store without uploading.
+# A pull request that touches this workflow or the signing setup archives and signs for the App Store without uploading.
 on:
   push:
     tags: ["v*"]
-    branches: ["buzz/**"]
+  pull_request:
     paths: [".github/workflows/testflight.yml", "ios/project.yml", "ios/Config/**", "ios/Cora/Cora.entitlements"]
   workflow_dispatch:
     inputs:

@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, "buzz/**"]
     paths: ["ios/**", "Sources/CoraKit/**", "Package.swift", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", "Sources/CoraKit/**", "Package.swift", ".github/workflows/ios.yml"]
   workflow_dispatch:
     inputs:
       cora_ref:

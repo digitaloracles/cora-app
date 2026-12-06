@@ -22,7 +22,7 @@ Releases follow [`RELEASING.md`](RELEASING.md). For a release, check the downloa
 
 Not yet covered by an automated run: a Mac restart, an interrupted install, removing the space.
 
-On iOS, generate the project with XcodeGen in `ios/`. Build and test the Cora scheme on an iPhone simulator. The iOS workflow captures localized screenshots, runs UI tests and packages signed development builds for registered devices. Verify pairing, session restoration and the changed screens on the distributed build. Record the tested build, server version and screenshots with release evidence.
+On iOS, generate the project with XcodeGen in `ios/`. Build and test the Cora scheme on an iPhone simulator. The iOS workflow captures localized screenshots, runs UI tests and packages signed development builds for registered devices. Verify pairing, session restoration and the changed screens on the distributed build. Record the tested build, server version and screenshots with release evidence. The `updates` job (`ios/e2e/updates.sh`) installs build N and then N+1 over it against a real space from a cora checkout (`cora_ref`), and checks that the session survives, the panel loads a new server build on resume and an app older than `CORA_MIN_APP_VERSION` asks to be updated. The push environment follows the build configuration: Debug and development exports register with the APNs sandbox (`APS_ENVIRONMENT=development`), Release archives for the App Store with production; `testflight.yml` archives and signs on pull requests and uploads only from `v*` tags on `main`.
 
 ## macOS signing and notarization
 
