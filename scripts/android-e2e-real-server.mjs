@@ -20,7 +20,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function dumpUi() {
   adb("shell", "uiautomator", "dump", "/sdcard/ui.xml");
-  return adb("shell", "cat", "/sdcard/ui.xml");
+  let xml = adb("shell", "cat", "/sdcard/ui.xml");
+  if (xml.includes("isn&#39;t responding") || xml.includes("isn't responding") || xml.includes("aerr_close") || xml.includes("aerr_wait")) {
+    const closeBtn = findNodeCenter(xml, ({ resId, text }) => resId === "android:id/aerr_close" || resId === "android:id/aerr_wait" || text === "Close app" || text === "Wait");
+    if (closeBtn) {
+      console.log("[android-e2e] Dismissing system ANR dialog at", closeBtn);
+      adb("shell", "input", "tap", String(closeBtn.x), String(closeBtn.y));
+      execFileSync("sleep", ["1"]);
+      adb("shell", "uiautomator", "dump", "/sdcard/ui.xml");
+      xml = adb("shell", "cat", "/sdcard/ui.xml");
+    }
+  }
+  return xml;
 }
 
 function findNodeCenter(xml, predicate) {
@@ -75,6 +86,20 @@ try {
   store.createAgent({ name: "BobPrivate", brainOwnerId: f.bob.user.id, tools: false, enabled: true });
 
   adb("reverse", `tcp:${port}`, `tcp:${port}`);
+  // Capture clean demo screenshots via host adb screencap (immune to Android 14 scoped storage)
+  adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--ez", "cora_demo", "true", "--es", "cora_demo_tab", "AGENTS");
+  await sleep(1500);
+  dumpUi();
+  screencap("01-demo-agents");
+  for (const [tabLabel, shotName] of [["Subscriptions", "02-demo-subscriptions"], ["Threads", "03-demo-threads"], ["Plans", "04-demo-plans"]]) {
+    const tabBtn = findNodeCenter(dumpUi(), ({ text }) => text === tabLabel);
+    if (tabBtn) {
+      adb("shell", "input", "tap", String(tabBtn.x), String(tabBtn.y));
+      await sleep(900);
+      screencap(shotName);
+    }
+  }
+  adb("shell", "am", "force-stop", pkg);
   adb("shell", "pm", "clear", pkg);
   try { adb("shell", "pm", "grant", pkg, "android.permission.POST_NOTIFICATIONS"); } catch {}
   console.log(`[android-e2e] Real Cora server on ${f.base}, adb reverse tcp:${port} active`);
@@ -82,7 +107,7 @@ try {
   const pairing = await f.request(f.alice, "/api/app/pairings", { method: "POST", body: {} });
   assert.equal(pairing.status, 201);
   const quotedLink = `'${pairing.data.link.replace(/'/g, "'\\''")}'`;
-  adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", quotedLink);
+  adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "-a", "android.intent.action.VIEW", "-d", quotedLink);
 
   // Confirm unsolicited pairing dialog
   let confirmed = false;
