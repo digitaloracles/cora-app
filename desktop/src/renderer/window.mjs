@@ -151,7 +151,7 @@ function renderConnectView(pane) {
       </form>
       ${state.pairing.error ? `<div class="small" style="color:var(--level-critical)">${esc(state.pairing.error)}</div>` : ""}
       <div style="border-top:1px solid var(--border);padding-top:12px;display:flex;justify-content:space-between;align-items:center">
-        <span class="small muted">${esc(state.platform === "win32" ? tr("localWinTitle") : tr("localLinuxTitle"))}</span>
+        <span class="small muted" style="display:inline-flex;align-items:center;gap:6px">${esc(state.platform === "win32" ? tr("localWinTitle") : tr("localLinuxTitle"))}${state.platform === "win32" ? `<span class="badge badge-preview">${esc(tr("localPreviewBadge"))}</span>` : ""}</span>
         <button class="btn-subtle" id="go-local">${esc(tr("localSpace"))}</button>
       </div>
     </div>
@@ -417,8 +417,12 @@ function renderLocalView(pane) {
     pane.innerHTML = `
       <div class="page-pad" data-local-state="loading">
         <div class="card" style="display:flex;flex-direction:column;gap:10px">
-          <h2 style="margin:0;font-size:18px">${esc(view.title)}</h2>
+          <div class="local-header">
+            <h2 style="margin:0;font-size:18px">${esc(view.title)}</h2>
+            ${view.previewBadge ? `<span class="badge badge-preview" id="local-preview-badge">${esc(view.previewBadge)}</span>` : ""}
+          </div>
           <div class="small muted">${esc(view.subtitle)}</div>
+          ${view.previewNotice ? `<div class="preview-notice" id="local-preview-notice" role="note">${esc(view.previewNotice)}</div>` : ""}
           <div class="card" id="local-status-loading" role="status" aria-live="polite" style="display:flex;align-items:center;gap:8px;margin-top:4px">
             <span class="dot idle" aria-hidden="true"></span>
             <span class="small muted">${esc(view.loadingLabel)}</span>
@@ -443,8 +447,12 @@ function renderLocalView(pane) {
   pane.innerHTML = `
     <div class="page-pad" data-local-state="ready">
       <div class="card" style="display:flex;flex-direction:column;gap:10px">
-        <h2 style="margin:0;font-size:18px">${esc(view.title)}</h2>
+        <div class="local-header">
+          <h2 style="margin:0;font-size:18px">${esc(view.title)}</h2>
+          ${view.previewBadge ? `<span class="badge badge-preview" id="local-preview-badge">${esc(view.previewBadge)}</span>` : ""}
+        </div>
         <div class="small muted">${esc(view.subtitle)}</div>
+        ${view.previewNotice ? `<div class="preview-notice" id="local-preview-notice" role="note">${esc(view.previewNotice)}</div>` : ""}
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:4px">
           ${cardsHtml}
         </div>

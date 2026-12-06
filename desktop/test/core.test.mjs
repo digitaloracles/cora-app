@@ -567,3 +567,78 @@ test("LocalSpace view starts in loading/unknown state before status() resolves a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Windows LocalSpace view marks WSL2 provisioning as Preview in EN and IT without affecting Linux", () => {
+  const trEn = (key, vars) => t(key, vars, "en");
+  const trIt = (key, vars) => t(key, vars, "it");
+
+  const makeWinStatus = (wsl) => ({
+    platform: "win32",
+    exists: false,
+    root: "C:\\Users\\demo\\.cora-local",
+    port: 4370,
+    running: false,
+    serverBundled: true,
+    wsl,
+    engines: { claude: null, codex: null },
+  });
+
+  // Loading state on Windows still carries preview badge and notice
+  const loadingWinEn = describeLocalSpaceView(null, { platform: "win32", tr: trEn });
+  assert.equal(loadingWinEn.previewBadge, "Preview");
+  assert.match(loadingWinEn.previewNotice, /Hyper-V/);
+
+  const loadingWinIt = describeLocalSpaceView(null, { platform: "win32", tr: trIt });
+  assert.equal(loadingWinIt.previewBadge, "Anteprima");
+  assert.match(loadingWinIt.previewNotice, /Hyper-V/);
+
+  // Ready state with WSL2 detected (no cora-local yet): honest preview labels, never over-claiming readiness
+  const wslReady = { ready: true, hasCoraDistro: false, nodeReady: false, dockerReady: false, isRoot: true };
+  const readyEn = describeLocalSpaceView(makeWinStatus(wslReady), { platform: "win32", tr: trEn });
+  assert.equal(readyEn.previewBadge, "Preview");
+  assert.match(readyEn.previewNotice, /Hyper-V/);
+  assert.equal(readyEn.primaryLabel, "Create local space (Preview)");
+  const cardEn = (id) => readyEn.cards.find((c) => c.id === id)?.value || "";
+  assert.equal(cardEn("local-wsl-status"), "WSL2 detected (Preview · imports cora-local)");
+  assert.equal(cardEn("local-node-status"), "Installed during setup (Preview)");
+  assert.equal(cardEn("local-brain-status"), "Installed in cora-local (Preview)");
+  assert.doesNotMatch(JSON.stringify(readyEn), /WSL2 ready|Auto-installed on setup|Auto-installed in cora-local/);
+
+  const readyIt = describeLocalSpaceView(makeWinStatus(wslReady), { platform: "win32", tr: trIt });
+  assert.equal(readyIt.previewBadge, "Anteprima");
+  assert.equal(readyIt.primaryLabel, "Crea spazio locale (Anteprima)");
+  const cardIt = (id) => readyIt.cards.find((c) => c.id === id)?.value || "";
+  assert.equal(cardIt("local-wsl-status"), "WSL2 rilevato (Anteprima · importa cora-local)");
+  assert.equal(cardIt("local-node-status"), "Installato durante il setup (Anteprima)");
+  assert.equal(cardIt("local-brain-status"), "Installato in cora-local (Anteprima)");
+  assert.doesNotMatch(JSON.stringify(readyIt), /WSL2 pronto|Installato automaticamente al setup/);
+
+  // Ready state with cora-local already present
+  const coraReadyEn = describeLocalSpaceView(
+    makeWinStatus({ ready: true, hasCoraDistro: true, nodeReady: true, nodeVersion: "v22.21.1", dockerReady: false, isRoot: true }),
+    { platform: "win32", tr: trEn },
+  );
+  assert.equal(coraReadyEn.cards.find((c) => c.id === "local-wsl-status")?.value, "cora-local detected (Preview)");
+  assert.equal(coraReadyEn.cards.find((c) => c.id === "local-node-status")?.value, "v22.21.1 ready");
+
+  // Linux stays clean with no preview badge or notice
+  const linuxView = describeLocalSpaceView(
+    {
+      platform: "linux",
+      exists: false,
+      root: "/home/demo/.cora-local",
+      port: 4370,
+      running: false,
+      serverBundled: true,
+      docker: { ready: true, version: "28.0.0" },
+      brain: { exists: false, running: false },
+      box: { ready: false, hash: "" },
+      systemd: { installed: false, active: false, enabled: false, available: true, state: "not-installed" },
+      engines: {},
+    },
+    { platform: "linux", tr: trEn },
+  );
+  assert.equal(linuxView.previewBadge, "");
+  assert.equal(linuxView.previewNotice, "");
+  assert.equal(linuxView.primaryLabel, "Create local space");
+});

@@ -106,6 +106,7 @@ Follows the exact same palette, typography scale, spacing, radii, and component 
 - System UI stack (`-apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif`) with `font-variant-numeric: tabular-nums`; monospace reserved for tool names, arguments, results, and `cora://` links.
 - Automatic light/dark semantic variables via `prefers-color-scheme`, identical quota threshold colors (`#22c55e`, `#f59e0b`, `#ef4444`), step tints, 5 px pill bars, 2 px agent-color working rings, 45% dimmed disabled agents, and `#F2A93B` amber heatmap.
 - 44 px window top bar (space selector, Panel / Live / Plans / Local space tabs, update chip, side browser toggle), 360 px tray popover, and split-pane Side Browser with isolated-world Eärendil spring cursor in the active agent's color.
+- Preview badges (`.badge-preview`) and callout notices (`.preview-notice`, 3 px amber left rule) use semantic warning tokens (`--warning-soft`, `--warning-border`, `--warning-ink` `#92400e` light / `#fbbf24` dark) for explicit contrast in both color schemes.
 
 ## Android
 
