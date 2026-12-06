@@ -2,6 +2,8 @@ export function describeLocalSpaceView(ls, { platform = "linux", tr = (k) => k, 
   const isWin = platform === "win32";
   const title = isWin ? tr("localWinTitle") : tr("localLinuxTitle");
   const subtitle = isWin ? tr("localWinSubtitle") : tr("localLinuxSubtitle");
+  const previewBadge = isWin ? tr("localPreviewBadge") : "";
+  const previewNotice = isWin ? tr("localWinPreviewNotice") : "";
 
   if (!ls) {
     return {
@@ -9,6 +11,8 @@ export function describeLocalSpaceView(ls, { platform = "linux", tr = (k) => k, 
       canAct: false,
       title,
       subtitle,
+      previewBadge,
+      previewNotice,
       loadingLabel: tr("localChecking"),
       statusLabel: "",
       primaryLabel: "",
@@ -24,7 +28,7 @@ export function describeLocalSpaceView(ls, { platform = "linux", tr = (k) => k, 
     : (ls.exists ? tr("localConfiguredStopped") : tr("localNotCreated"));
   const primaryLabel = ls.running
     ? tr("openLocalPanel")
-    : (ls.exists ? tr("startLocalSpace") : tr("setupLocalSpace"));
+    : (ls.exists ? tr("startLocalSpace") : (isWin ? tr("setupLocalSpacePreview") : tr("setupLocalSpace")));
 
   let cards;
   if (isWin) {
@@ -86,6 +90,8 @@ export function describeLocalSpaceView(ls, { platform = "linux", tr = (k) => k, 
     canAct: true,
     title,
     subtitle,
+    previewBadge,
+    previewNotice,
     loadingLabel: "",
     statusLabel,
     primaryLabel,

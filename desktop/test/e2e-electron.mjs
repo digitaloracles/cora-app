@@ -279,6 +279,23 @@ try {
   await mainWin.waitForSelector("#local-create-btn", { timeout: 15000 });
   assert.equal(await mainWin.locator('[data-local-state="ready"]').count(), 1, "Local space view must be in ready state");
   assert.equal(await mainWin.locator("#local-status-loading").count(), 0, "Loading state must be gone when ready");
+  if (process.platform === "win32") {
+    const expectedBadge = locale === "it" ? "Anteprima" : "Preview";
+    assert.equal(await mainWin.locator("#local-preview-badge").textContent(), expectedBadge, "Windows Local Space must show Preview badge");
+    const noticeText = (await mainWin.locator("#local-preview-notice").textContent()) || "";
+    assert.match(noticeText, /Hyper-V/i, "Windows Local Space must explain unverified Hyper-V preview state");
+    const wslText = (await mainWin.locator("#local-wsl-status").textContent()) || "";
+    const nodeText = (await mainWin.locator("#local-node-status").textContent()) || "";
+    assert.doesNotMatch(wslText, /WSL2 ready|WSL2 pronto/i, "Windows WSL2 card must not claim verified readiness");
+    assert.doesNotMatch(nodeText, /Auto-installed on setup|Installato automaticamente al setup/i, "Windows Node card must not omit preview framing");
+    if (/detected|rilevat/i.test(wslText)) {
+      assert.ok(wslText.includes(expectedBadge), `Windows WSL2 card must carry ${expectedBadge} label, got: ${wslText}`);
+      assert.ok(nodeText.includes(expectedBadge), `Windows Node card must carry ${expectedBadge} label, got: ${nodeText}`);
+    }
+  } else {
+    assert.equal(await mainWin.locator("#local-preview-badge").count(), 0, "Linux Local Space must not show Windows preview badge");
+    assert.equal(await mainWin.locator("#local-preview-notice").count(), 0, "Linux Local Space must not show Windows preview notice");
+  }
   await mainWin.screenshot({ path: join(outDir, "04-local-space.png") });
   note("Local Space view verified and 04-local-space.png captured");
 

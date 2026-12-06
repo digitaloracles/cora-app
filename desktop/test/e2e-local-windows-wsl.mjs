@@ -95,7 +95,7 @@ try {
 
   const bodyBefore = await win.locator("body").innerText();
   assert.ok(bodyBefore.includes("Bundled"), `Packaged Windows app must detect bundled server immediately on ready, got: ${bodyBefore}`);
-  assert.ok(bodyBefore.includes("WSL2 ready") || bodyBefore.includes("cora-local ready"), `UI must show WSL2 readiness immediately on ready, got: ${bodyBefore}`);
+  assert.ok(bodyBefore.includes("WSL2 detected (Preview") || bodyBefore.includes("cora-local detected (Preview"), `UI must show WSL2 preview status immediately on ready, got: ${bodyBefore}`);
 
   // 3. Click "Create local space" in the real Windows UI — auto-imports cora-local (if absent), provisions Node 22 Linux, starts Cora!
   console.log("[win-wsl-e2e] Clicking Create local space inside packaged Windows app...");
