@@ -218,13 +218,14 @@ try {
   // When google-services.json is bundled and Play Services issues a real FCM token, accept it directly;
   // otherwise inject the debug test token so CI stays deterministic even offline.
   const testFcmToken = "fcm_e2e_token_0123456789abcdef_real_server_check";
-  let fcmRegistered = store.value("appDevices", []).find((d) => d.push?.provider === "fcm" && typeof d.push?.token === "string" && d.push.token.length >= 20);
+  const isValidFcmToken = (token) => typeof token === "string" && (token === testFcmToken || token.length > 100);
+  let fcmRegistered = store.value("appDevices", []).find((d) => d.push?.provider === "fcm" && isValidFcmToken(d.push?.token));
   if (!fcmRegistered) {
     adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--es", "cora_test_fcm_token", testFcmToken);
     for (let i = 0; i < 20; i += 1) {
       await sleep(500);
       const storedDevices = store.value("appDevices", []);
-      fcmRegistered = storedDevices.find((d) => d.push?.provider === "fcm" && typeof d.push?.token === "string" && d.push.token.length >= 20);
+      fcmRegistered = storedDevices.find((d) => d.push?.provider === "fcm" && isValidFcmToken(d.push?.token));
       if (fcmRegistered) break;
     }
   }
@@ -269,7 +270,7 @@ try {
     await sleep(800);
     const storedDevices = store.value("appDevices", []);
     if (!fcmResynced) {
-      fcmResynced = storedDevices.find((d) => d.push?.provider === "fcm" && typeof d.push?.token === "string" && d.push.token.length >= 20);
+      fcmResynced = storedDevices.find((d) => d.push?.provider === "fcm" && isValidFcmToken(d.push?.token));
     }
     restoredXml = dumpUi();
     if (restoredXml.includes("Agents") || restoredXml.includes("Agenti")) {

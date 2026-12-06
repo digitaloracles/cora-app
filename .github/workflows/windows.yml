@@ -93,8 +93,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Continue"
           $tag = $env:GITHUB_REF -replace '^refs/tags/', ''
-          gh release upload $tag `
-            desktop/dist/Cora-windows-x64.exe `
-            desktop/dist/SHA256SUMS-windows.txt `
-            --clobber
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --prerelease --latest=false --title "Cora $tag" --notes "Cora $tag — publishing platform assets..." 2>$null
+          }
+          $uploaded = $false
+          for ($i = 1; $i -le 3; $i++) {
+            gh release upload $tag `
+              desktop/dist/Cora-windows-x64.exe `
+              desktop/dist/SHA256SUMS-windows.txt `
+              --clobber
+            if ($LASTEXITCODE -eq 0) { $uploaded = $true; break }
+            Start-Sleep -Seconds 5
+          }
+          if (-not $uploaded) { exit 1 }

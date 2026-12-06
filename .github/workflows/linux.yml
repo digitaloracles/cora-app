@@ -92,9 +92,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF#refs/tags/}"
-          gh release upload "$TAG" \
-            desktop/dist/*.AppImage \
-            desktop/dist/*.deb \
-            desktop/dist/SHA256SUMS-linux.txt \
-            --clobber
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --latest=false --title "Cora $TAG" --notes "Cora $TAG — publishing platform assets..." || true
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" \
+              desktop/dist/*.AppImage \
+              desktop/dist/*.deb \
+              desktop/dist/SHA256SUMS-linux.txt \
+              --clobber; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
