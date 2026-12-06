@@ -92,3 +92,11 @@ English with Italian localization. Sentence case, short, no exclamation marks. C
 - **Thread and plan details**: each running turn in its own section (in a thread before the finished turns, in a plan after the checklist) headed by the live dot, «<agent> sta lavorando» and the elapsed time, steps newest first as they arrive; the finished turns follow and are read again whenever a turn starts or ends.
 
 - **iPhone Space tab**: the selected space’s panel fills the first tab. Only its own navigation appears at the bottom. A compact header switches spaces, opens Spaces management, and returns to the app tabs using the trailing close button.
+## Android
+
+The native Android companion (`android/`, Kotlin + Jetpack Compose + Material 3, `space.usecora.android`) mirrors the iOS companion layout and uses the same visual tokens in light and dark mode:
+
+- **Palette (`Theme.kt`)**: Cora accent (`#007AFF` light / `#0A84FF` dark) drives `primary`, `primaryContainer`, `secondaryContainer` (14–22% alpha), and `onSecondaryContainer` so Material 3 pills, tonal buttons, and the active navigation indicator stay on the Cora accent rather than default M3 lavender. Quota levels (`#2E7D32`/`#34C759`, `#E65100`/`#FF9500`, `#C62828`/`#FF3B30`), step tints (purple thinking, blue tool, green text), and neutral surfaces (`surface.card`, `surface.row`, `surface.track`, `surface.badge`) match the tokens above.
+- **5-tab bottom navigation (`CoraAppUi.kt`)**: `Space`, `Agents`, `Subscriptions`, `Threads`, `Plans` (IT: `Spazio`, `Agenti`, `Abbonamenti`, `Thread`, `Piani`) rendered at `11 sp` medium, `maxLines = 1`, `softWrap = false`, `overflow = Ellipsis` so all five localized labels stay legible without clipping on narrow phones (1080×2400).
+- **Agent & subscription cards**: 34 dp avatar with 2 dp ring in the agent's color while working, 45% opacity when disabled, 5 dp rounded quota bars with non-zero minimum visibility, and `10 dp` continuous card radii (`12 dp` inner padding).
+- **Space tab WebView**: exchanges `panelVerifier` via `/app/v1/session`, restores the encrypted session cookie from Android Keystore (`EncryptedSharedPreferences`), and clears WebView cache on `versionCode` change while keeping session cookies intact.

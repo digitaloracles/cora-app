@@ -1,9 +1,12 @@
 package space.usecora.android
 
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -11,7 +14,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import android.graphics.Bitmap
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -42,13 +44,14 @@ class CoraAndroidUiTest {
         val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).apply {
             putExtra("cora_demo", true)
             putExtra("cora_demo_tab", "AGENTS")
+            putExtra("cora_demo_locale", "en")
         }
         ActivityScenario.launch<MainActivity>(intent).use {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("agent_row_ag_buzz").assertIsDisplayed()
             composeRule.onNodeWithTag("agent_row_ag_ada").assertIsDisplayed()
             composeRule.onNodeWithText("Promote Android build to Internal track?").assertIsDisplayed()
-            saveScreenshot("01-agents")
+            saveScreenshot("01-en-agents")
 
             // Answer owner question and verify it leaves the list
             composeRule.onNodeWithTag("choice_ch_demo00000001_1").performClick()
@@ -59,19 +62,19 @@ class CoraAndroidUiTest {
             composeRule.onNodeWithTag("tab_subscriptions").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Claude Max").assertIsDisplayed()
-            saveScreenshot("02-subscriptions")
+            saveScreenshot("02-en-subscriptions")
 
             // Threads tab
             composeRule.onNodeWithTag("tab_threads").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("App Cora").assertIsDisplayed()
-            saveScreenshot("03-threads")
+            saveScreenshot("03-en-threads")
 
             // Plans tab: test Cancel then Confirm close plan
             composeRule.onNodeWithTag("tab_plans").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Ship Android companion").assertIsDisplayed()
-            saveScreenshot("04-plans")
+            saveScreenshot("04-en-plans")
 
             composeRule.onNodeWithTag("close_plan_pl_demo_1").performClick()
             composeRule.waitForIdle()
@@ -84,6 +87,37 @@ class CoraAndroidUiTest {
             composeRule.onNodeWithTag("confirm_close_plan").performClick()
             composeRule.waitForIdle()
             assertTrue(composeRule.onAllNodesWithTag("close_plan_pl_demo_1").fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun italianLocalizationRendersAllFiveTabsAndPlans() {
+        val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).apply {
+            putExtra("cora_demo", true)
+            putExtra("cora_demo_tab", "AGENTS")
+            putExtra("cora_demo_locale", "it")
+        }
+        ActivityScenario.launch<MainActivity>(intent).use {
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Spazio").assertIsDisplayed()
+            composeRule.onNodeWithText("Agenti").assertIsDisplayed()
+            composeRule.onNodeWithText("Abbonamenti").assertIsDisplayed()
+            composeRule.onNodeWithText("Thread").assertIsDisplayed()
+            composeRule.onNodeWithText("Piani").assertIsDisplayed()
+            composeRule.onNodeWithText("Domande").assertIsDisplayed()
+            saveScreenshot("06-it-agents")
+
+            composeRule.onNodeWithTag("tab_subscriptions").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Claude Max").assertIsDisplayed()
+            composeRule.onAllNodesWithText("rimasto", substring = true).onFirst().assertIsDisplayed()
+            saveScreenshot("07-it-subscriptions")
+
+            composeRule.onNodeWithTag("tab_plans").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Piani aperti", substring = true).assertIsDisplayed()
+            composeRule.onAllNodesWithText("Chiudi piano").onFirst().assertIsDisplayed()
+            saveScreenshot("08-it-plans")
         }
     }
 

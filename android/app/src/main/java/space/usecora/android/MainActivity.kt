@@ -3,6 +3,7 @@ package space.usecora.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,14 +12,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import space.usecora.android.core.Notice
 import space.usecora.android.state.CoraTab
 import space.usecora.android.state.SpacesViewModel
 import space.usecora.android.ui.CoraRootScreen
 import space.usecora.android.ui.theme.CoraTheme
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val viewModel: SpacesViewModel by viewModels()
@@ -32,16 +38,34 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         askNotificationsIfNeeded()
 
+        val demoLocaleTag = intent?.getStringExtra("cora_demo_locale")?.takeIf { it.isNotBlank() }
+
         setContent {
-            CoraTheme {
-                val ui by viewModel.ui.collectAsState()
-                CoraRootScreen(
-                    ui = ui,
-                    viewModel = viewModel,
-                    onOpenBrowser = { url ->
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                    },
-                )
+            val localizedContext = remember(demoLocaleTag) {
+                if (demoLocaleTag == null) {
+                    this@MainActivity
+                } else {
+                    val cfg = Configuration(resources.configuration).apply {
+                        setLocale(Locale.forLanguageTag(demoLocaleTag))
+                    }
+                    createConfigurationContext(cfg)
+                }
+            }
+            val localizedConfig = localizedContext.resources.configuration
+            CompositionLocalProvider(
+                LocalContext provides localizedContext,
+                LocalConfiguration provides localizedConfig,
+            ) {
+                CoraTheme {
+                    val ui by viewModel.ui.collectAsState()
+                    CoraRootScreen(
+                        ui = ui,
+                        viewModel = viewModel,
+                        onOpenBrowser = { url ->
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        },
+                    )
+                }
             }
         }
     }
