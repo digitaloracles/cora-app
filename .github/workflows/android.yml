@@ -84,8 +84,8 @@ jobs:
             set -e
             mkdir -p "$RUNNER_TEMP/android-shots/ui" "$RUNNER_TEMP/android-shots/real-server"
             (cd android && gradle connectedDebugAndroidTest --stacktrace)
-            adb pull /sdcard/Download/cora-shots/. "$RUNNER_TEMP/android-shots/ui/" || true
-            adb install -r android/dist/Cora-android-debug.apk
+            adb pull /sdcard/Android/data/space.usecora.android/files/cora-shots/. "$RUNNER_TEMP/android-shots/ui/" || true
+            adb install -r -g android/dist/Cora-android-debug.apk
             node scripts/android-e2e-real-server.mjs cora "$RUNNER_TEMP/android-shots/real-server"
             ls -la "$RUNNER_TEMP/android-shots/ui" "$RUNNER_TEMP/android-shots/real-server"
       - uses: actions/upload-artifact@v4

@@ -25,7 +25,8 @@ class CoraAndroidUiTest {
     val composeRule = createEmptyComposeRule()
 
     private fun saveScreenshot(name: String) {
-        val dir = File("/sdcard/Download/cora-shots")
+        val baseDir = InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null) ?: File("/sdcard/Download")
+        val dir = File(baseDir, "cora-shots")
         dir.mkdirs()
         val target = File(dir, "$name.png")
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
@@ -40,8 +41,8 @@ class CoraAndroidUiTest {
         }
         ActivityScenario.launch<MainActivity>(intent).use {
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("Buzz").assertIsDisplayed()
-            composeRule.onNodeWithText("Ada").assertIsDisplayed()
+            composeRule.onNodeWithTag("agent_row_ag_buzz").assertIsDisplayed()
+            composeRule.onNodeWithTag("agent_row_ag_ada").assertIsDisplayed()
             composeRule.onNodeWithText("Promote Android build to Internal track?").assertIsDisplayed()
             saveScreenshot("01-agents")
 

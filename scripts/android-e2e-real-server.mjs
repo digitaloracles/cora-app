@@ -74,6 +74,7 @@ try {
 
   adb("reverse", `tcp:${port}`, `tcp:${port}`);
   adb("shell", "pm", "clear", pkg);
+  try { adb("shell", "pm", "grant", pkg, "android.permission.POST_NOTIFICATIONS"); } catch {}
   console.log(`[android-e2e] Real Cora server on ${f.base}, adb reverse tcp:${port} active`);
 
   const pairing = await f.request(f.alice, "/api/app/pairings", { method: "POST", body: {} });
