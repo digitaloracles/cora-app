@@ -116,7 +116,9 @@ jobs:
           sed -e "s/TEAM_ID/$TEAM_ID/" -e "s/DESTINATION/$DESTINATION/" ios/Config/ExportOptions-AppStore.plist > "$RUNNER_TEMP/ExportOptions.plist"
           xcodebuild -exportArchive -archivePath build/Cora.xcarchive \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath build/export "${AUTH[@]}" 2>&1 | tail -40
-          ls -la build/export
+          if [ "$UPLOAD" != true ]; then
+            ls -la build/export
+          fi
       - name: Check version, signature and push environment
         run: |
           # The uploaded package stays with App Store Connect; an export-only run leaves the IPA to inspect.
