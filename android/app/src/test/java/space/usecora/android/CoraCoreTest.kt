@@ -19,6 +19,11 @@ import space.usecora.android.core.NoticeRoute
 import space.usecora.android.core.Plan
 import space.usecora.android.core.QuotaLevel
 import space.usecora.android.core.SpaceOrigin
+import space.usecora.android.core.KeyValueStore
+import space.usecora.android.core.SecureStorageUnavailableException
+import space.usecora.android.core.SessionCookie
+import space.usecora.android.core.SpaceStorage
+import space.usecora.android.core.StoredSpace
 import java.io.File
 
 class CoraCoreTest {
@@ -149,5 +154,104 @@ class CoraCoreTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    private class MemoryKeyValueStore : KeyValueStore {
+        val strings = mutableMapOf<String, String>()
+        val sets = mutableMapOf<String, Set<String>>()
+        override fun getString(key: String): String? = strings[key]
+        override fun getStringSet(key: String): Set<String> = sets[key] ?: emptySet()
+        override fun putString(key: String, value: String?): Boolean {
+            if (value == null) strings.remove(key) else strings[key] = value
+            return true
+        }
+        override fun putStringSet(key: String, value: Set<String>): Boolean {
+            sets[key] = value
+            return true
+        }
+        override fun remove(key: String): Boolean {
+            strings.remove(key)
+            sets.remove(key)
+            return true
+        }
+        override fun clear(): Boolean {
+            strings.clear()
+            sets.clear()
+            return true
+        }
+    }
+
+    @Test
+    fun `SpaceStorage fails closed without plaintext fallback when Keystore is unavailable`() {
+        val meta = MemoryKeyValueStore()
+        val sampleSpace = StoredSpace("https://notseb.usecora.space", "notseb", "Seb", "seb@example.com", "dev1")
+        // Pre-populate stale metadata as if a previous pairing existed before Keystore failure
+        meta.putString("spaces", "[{\"server\":\"https://notseb.usecora.space\",\"spaceName\":\"notseb\",\"userName\":\"Seb\",\"email\":\"seb@example.com\",\"deviceId\":\"dev1\"}]")
+        meta.putString("selected", sampleSpace.server)
+
+        var resets = 0
+        val storage = SpaceStorage(
+            meta = meta,
+            openEncryptedSecrets = { throw IllegalStateException("Keystore broken") },
+            resetEncryptedSecrets = { resets += 1 },
+        )
+
+        assertFalse(storage.isSecureStorageAvailable)
+        assertEquals(1, resets)
+        assertTrue(storage.listSpaces().isEmpty())
+        assertNull(storage.selectedServer())
+        assertNull(meta.getString("spaces"))
+        assertNull(meta.getString("selected"))
+
+        storage.saveFcmToken("fcm_must_not_be_stored_in_plaintext")
+        assertNull(storage.getFcmToken())
+        assertTrue(meta.strings.values.none { it.contains("fcm_must_not_be_stored") })
+
+        val err = runCatching {
+            storage.saveSpace(sampleSpace, "cora_app_secret_token", SessionCookie("__Host-cora_session", "cookie123", sampleSpace.server, true, 0L))
+        }.exceptionOrNull()
+        assertTrue(err is SecureStorageUnavailableException)
+        assertTrue(storage.listSpaces().isEmpty())
+        assertTrue(meta.strings.values.none { it.contains("cora_app_secret_token") || it.contains("cookie123") })
+    }
+
+    @Test
+    fun `SpaceStorage resets corrupted Keystore metadata once and recovers for fresh pairing`() {
+        val meta = MemoryKeyValueStore()
+        val encrypted = MemoryKeyValueStore()
+        val oldSpace = StoredSpace("https://old.usecora.space", "old", "Seb", "seb@example.com", "old1")
+        meta.putString("spaces", "[{\"server\":\"https://old.usecora.space\",\"spaceName\":\"old\",\"userName\":\"Seb\",\"email\":\"seb@example.com\",\"deviceId\":\"old1\"}]")
+        meta.putString("selected", oldSpace.server)
+
+        var attempts = 0
+        var resets = 0
+        val storage = SpaceStorage(
+            meta = meta,
+            openEncryptedSecrets = {
+                attempts += 1
+                if (attempts == 1) throw IllegalStateException("Corrupted keyset")
+                encrypted
+            },
+            resetEncryptedSecrets = {
+                resets += 1
+                encrypted.clear()
+            },
+        )
+
+        assertTrue(storage.isSecureStorageAvailable)
+        assertEquals(2, attempts)
+        assertEquals(1, resets)
+        assertTrue("Corrupted spaces must be dropped so the user re-pairs", storage.listSpaces().isEmpty())
+
+        val newSpace = StoredSpace("https://notseb.usecora.space", "notseb", "Seb", "seb@example.com", "dev2")
+        storage.saveSpace(newSpace, "cora_app_new_token", SessionCookie("__Host-cora_session", "sess456", newSpace.server, true, 0L))
+        storage.saveFcmToken("fcm_real_token_xyz")
+
+        assertEquals(1, storage.listSpaces().size)
+        assertEquals("cora_app_new_token", storage.getToken(newSpace.server))
+        assertEquals("sess456", storage.getSessionCookie(newSpace.server)?.value)
+        assertEquals("fcm_real_token_xyz", storage.getFcmToken())
+        // Secrets must live only in the encrypted store, never in meta
+        assertTrue(meta.strings.values.none { it.contains("cora_app_new_token") || it.contains("sess456") || it.contains("fcm_real_token_xyz") })
     }
 }

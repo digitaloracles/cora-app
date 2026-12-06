@@ -97,3 +97,35 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+        val apk = releaseDir.listFiles()?.firstOrNull { it.extension == "apk" }
+            ?: error("No release APK found in $releaseDir")
+        val forbidden = listOf(
+            "cora_test_fcm_token",
+            "cora_demo_locale",
+            "cora_demo_tab",
+            "cora_demo",
+            "cora_spaces_secrets_fallback",
+            "Promote Android build to Internal track",
+        )
+        val hits = mutableListOf<String>()
+        var dexCount = 0
+        java.util.zip.ZipFile(apk).use { zf ->
+            zf.entries().asSequence().filter { it.name.endsWith(".dex") }.forEach { entry ->
+                dexCount += 1
+                val latin1 = String(zf.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
+                for (needle in forbidden) {
+                    if (latin1.contains(needle)) {
+                        hits += "${entry.name}:$needle"
+                    }
+                }
+            }
+        }
+        check(dexCount > 0) { "No DEX files found inside ${apk.name}" }
+        check(hits.isEmpty()) { "Forbidden debug/fallback strings found in release APK ${apk.name}: $hits" }
+        logger.lifecycle("Verified $dexCount DEX files in ${apk.name}: zero debug hooks or plaintext fallback")
+    }
+}

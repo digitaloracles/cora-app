@@ -1,21 +1,23 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
 const coraCheckout = resolve(process.argv[2] || "");
 const outDir = resolve(process.argv[3] || "android-e2e-out");
+const debugApk = resolve(process.argv[4] || join(__dirname, "..", "android", "dist", "Cora-android-debug.apk"));
 const pkg = "space.usecora.android";
 
 if (!coraCheckout) {
-  console.error("Usage: node scripts/android-e2e-real-server.mjs <cora-checkout> <out-dir>");
+  console.error("Usage: node scripts/android-e2e-real-server.mjs <cora-checkout> <out-dir> [debug-apk]");
   process.exit(2);
 }
 
 mkdirSync(outDir, { recursive: true });
-const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", timeout: 30000 }).trim();
+const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", timeout: 45000 }).trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function dumpUi() {
@@ -62,6 +64,11 @@ function findNodeCenter(xml, predicate) {
 function screencap(name) {
   const buf = execFileSync("adb", ["exec-out", "screencap", "-p"], { timeout: 20000 });
   writeFileSync(join(outDir, `${name}.png`), buf);
+}
+
+function isPostNotificationsGranted() {
+  const dump = adb("shell", "dumpsys", "package", pkg);
+  return /android\.permission\.POST_NOTIFICATIONS:\s*granted=true/.test(dump);
 }
 
 const { knowledgeWorld } = await import(pathToFileURL(join(coraCheckout, "test", "knowledge-fixtures.js")).href);
@@ -118,12 +125,29 @@ try {
     }
   }
 
-  // 3. Verify high-importance cora_alerts notification channel was created on first launch
+  // 3. True fresh install (uninstall + install without -g, NO pm grant)
+  assert.ok(existsSync(debugApk), `debug APK must exist at ${debugApk}`);
   adb("shell", "am", "force-stop", pkg);
-  adb("shell", "pm", "clear", pkg);
-  try { adb("shell", "pm", "grant", pkg, "android.permission.POST_NOTIFICATIONS"); } catch {}
-  console.log(`[android-e2e] Real Cora server on ${f.base}, adb reverse tcp:${port} active`);
+  try { adb("uninstall", pkg); } catch {}
+  adb("install", debugApk);
+  assert.equal(isPostNotificationsGranted(), false, "Fresh install must start with POST_NOTIFICATIONS not granted");
+  console.log(`[android-e2e] Fresh install ready (POST_NOTIFICATIONS=false); real Cora server on ${f.base}, adb reverse tcp:${port} active`);
 
+  // Cold launch on empty Connect screen first (exercises onCreate with 0 spaces)
+  adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`);
+  await sleep(1800);
+  const initialXml = dumpUi();
+  assert.equal(isPostNotificationsGranted(), false, "POST_NOTIFICATIONS must remain ungranted before pairing");
+  assert.equal(initialXml.includes("permission_allow_button"), false, "Must not prompt for POST_NOTIFICATIONS before pairing a space");
+
+  // Confirm cora_alerts channel ALREADY exists with importance=4 (IMPORTANCE_HIGH) right after first launch
+  const notifDump = adb("shell", "dumpsys", "notification", "--noredact");
+  const coraAlertsMatch = /NotificationChannel\{[^}]*mId='cora_alerts'[^}]*mImportance=4/.test(notifDump)
+    || (notifDump.includes("cora_alerts") && /cora_alerts[\s\S]{0,400}importance=4/i.test(notifDump));
+  assert.equal(coraAlertsMatch, true, "High-importance notification channel cora_alerts (importance=4) must exist on first launch");
+  console.log("[android-e2e] NotificationChannel cora_alerts (IMPORTANCE_HIGH) verified via dumpsys on fresh launch");
+
+  // Deliver cora://connect while MainActivity is already open -> exercises onNewIntent pairing flow
   const pairing = await f.request(f.alice, "/api/app/pairings", { method: "POST", body: {} });
   assert.equal(pairing.status, 201);
   const quotedLink = `'${pairing.data.link.replace(/'/g, "'\\''")}'`;
@@ -144,12 +168,32 @@ try {
   if (!confirmed) { screencap("failed-confirm"); console.error("[android-e2e] last UI XML:", dumpUi().slice(0, 3000)); }
   assert.equal(confirmed, true, "unsolicited cora://connect confirmation dialog appeared and was confirmed");
 
-  // Confirm cora_alerts channel exists with importance=4 (IMPORTANCE_HIGH) in Android NotificationManager
-  const notifDump = adb("shell", "dumpsys", "notification", "--noredact");
-  const coraAlertsMatch = /NotificationChannel\{[^}]*mId='cora_alerts'[^}]*mImportance=4/.test(notifDump)
-    || (notifDump.includes("cora_alerts") && /cora_alerts[\s\S]{0,400}importance=4/i.test(notifDump));
-  assert.equal(coraAlertsMatch, true, "High-importance notification channel cora_alerts (importance=4) must exist on first launch");
-  console.log("[android-e2e] NotificationChannel cora_alerts (IMPORTANCE_HIGH) verified via dumpsys");
+  // Right after fresh-install pairing succeeds, Android 13+ POST_NOTIFICATIONS prompt MUST appear automatically
+  let notifPromptAllowed = false;
+  for (let i = 0; i < 25; i += 1) {
+    await sleep(600);
+    const xml = dumpUi();
+    const allowBtn = findNodeCenter(xml, ({ resId, text }) =>
+      resId === "com.android.permissioncontroller:id/permission_allow_button"
+      || resId === "com.android.packageinstaller:id/permission_allow_button"
+      || text === "Allow"
+      || text === "Consenti"
+    );
+    if (allowBtn) {
+      screencap("real-server-notif-prompt");
+      adb("shell", "input", "tap", String(allowBtn.x), String(allowBtn.y));
+      notifPromptAllowed = true;
+      break;
+    }
+  }
+  if (!notifPromptAllowed) {
+    screencap("failed-notif-prompt");
+    console.error("[android-e2e] last UI XML waiting for POST_NOTIFICATIONS prompt:", dumpUi().slice(0, 3000));
+  }
+  assert.equal(notifPromptAllowed, true, "POST_NOTIFICATIONS permission dialog must appear automatically right after pairing via onNewIntent");
+  await sleep(800);
+  assert.equal(isPostNotificationsGranted(), true, "POST_NOTIFICATIONS must be granted=true after tapping Allow");
+  console.log("[android-e2e] Fresh-install POST_NOTIFICATIONS runtime prompt verified and granted via UI (no pm grant)");
 
   // Wait for Buzz and Ada to appear on screen from real Cora server
   let pairedXml = "";
@@ -162,7 +206,7 @@ try {
   assert.ok(pairedXml.includes("Ada"), "Ada loaded from real Cora server");
   assert.ok(!pairedXml.includes("BobPrivate"), "Bob's private agent never leaks to Alice's phone");
 
-  // 4. Verify real /app/v1/push with provider: "fcm" against live Cora server
+  // 4. Verify real /app/v1/push with provider: "fcm" against live Cora server (debug hook)
   const testFcmToken = "fcm_e2e_token_0123456789abcdef_real_server_check";
   adb("shell", "am", "start", "-W", "-n", `${pkg}/.MainActivity`, "--es", "cora_test_fcm_token", testFcmToken);
   let fcmRegistered = null;
@@ -178,6 +222,16 @@ try {
   assert.equal(devices[0].notifications, true, "Device shows notifications=true after FCM registration");
   console.log("[android-e2e] Real /app/v1/push (provider=fcm) verified on live Cora server");
 
+  // Verify on-disk SharedPreferences: encrypted Keystore file only, zero plaintext fallback, zero plaintext secrets
+  const prefsFiles = adb("shell", "run-as", pkg, "ls", "shared_prefs");
+  assert.ok(prefsFiles.includes("cora_spaces_secrets.xml"), "Encrypted Keystore prefs file must exist");
+  assert.ok(!prefsFiles.includes("cora_spaces_secrets_fallback"), "Plaintext fallback prefs file must never exist");
+  const metaXml = adb("shell", "run-as", pkg, "cat", "shared_prefs/cora_spaces_meta.xml");
+  const secretXml = adb("shell", "run-as", pkg, "cat", "shared_prefs/cora_spaces_secrets.xml");
+  assert.ok(!metaXml.includes(testFcmToken) && !metaXml.includes("cora_app_"), "Metadata prefs must not store plaintext tokens");
+  assert.ok(!secretXml.includes(testFcmToken) && !secretXml.includes("cora_app_"), "Encrypted prefs must encrypt tokens at rest (no plaintext in XML)");
+  console.log("[android-e2e] Keystore encryption at rest verified on device shared_prefs");
+
   screencap("real-server-agents");
   for (const [tabLabel, shotName] of [["Subscriptions", "real-server-subscriptions"], ["Plans", "real-server-plans"]]) {
     const tabBtn = findNodeCenter(dumpUi(), ({ text }) => text === tabLabel);
@@ -189,7 +243,7 @@ try {
   }
   console.log("[android-e2e] Real server pairing + tenant isolation verified");
 
-  // 5. Force-stop, simulate server push clear + version-upgrade marker, relaunch to prove Keystore session AND FCM token survive and re-register
+  // 5. Force-stop, clear server push token, relaunch to prove Keystore session AND FCM token survive and re-register
   adb("shell", "am", "force-stop", pkg);
   const clearedDevices = store.value("appDevices", []).map(({ push, ...rest }) => rest);
   store.setValue("appDevices", clearedDevices);
@@ -214,6 +268,7 @@ try {
   }
   assert.ok(restoredXml.includes("Buzz"), "Session restored from Keystore after force-stop");
   assert.ok(fcmResynced, "Persisted FCM token survived restart and re-registered provider=fcm automatically");
+  assert.equal(isPostNotificationsGranted(), true, "POST_NOTIFICATIONS remains granted across restarts");
   screencap("real-server-restored");
   console.log("ANDROID REAL SERVER E2E PASS");
 } finally {
