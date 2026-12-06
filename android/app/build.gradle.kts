@@ -13,13 +13,13 @@ if (file("google-services.json").exists()) {
 
 android {
     namespace = "space.usecora.android"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "space.usecora.android"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 33
+        targetSdk = 36
+        versionCode = 34
         versionName = "0.3.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
