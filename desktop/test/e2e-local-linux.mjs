@@ -40,18 +40,19 @@ try {
     env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  let stderr = "";
+  let stdout = "", stderr = "";
+  serverProc.stdout.on("data", (d) => { stdout += d.toString(); });
   serverProc.stderr.on("data", (d) => { stderr += d.toString(); });
 
   let health = null;
   for (let i = 0; i < 60; i += 1) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/healthz`);
-      if (res.ok) { health = await res.json(); break; }
+      if (res.ok) { health = (await res.text()).trim(); break; }
     } catch {}
     await new Promise((r) => setTimeout(r, 500));
   }
-  assert.ok(health, `Local Cora server did not answer /healthz. stderr:\n${stderr}`);
+  assert.ok(health, `Local Cora server did not answer /healthz. stdout:\n${stdout}\nstderr:\n${stderr}`);
   console.log("[local-e2e] Local server healthy:", health);
 
   // Check web notifications VAPID key is active on the running space
@@ -64,8 +65,8 @@ try {
   console.log("[local-e2e] Systemd user unit written:", unit.unitPath);
 
   // 2. Older-space migration check: strip BRAIN_DATABASE_URL and VAPID_KEY, verify completeOlderSpace restores both while preserving earlier settings.
-  const originalAdmin = env.ADMIN_PASSWORD;
-  const originalSession = env.SESSION_KEY;
+  const originalAdmin = env.CORA_ADMIN_PASSWORD;
+  const originalSession = env.CORA_SESSION_KEY;
   const older = { ...env };
   delete older.BRAIN_DATABASE_URL;
   delete older.VAPID_KEY;
@@ -75,8 +76,8 @@ try {
   assert.ok(completed.added.includes("VAPID_KEY"));
   assert.ok(completed.added.includes("BRAIN_DATABASE_URL"));
   const restored = mgr.readEnv();
-  assert.equal(restored.ADMIN_PASSWORD, originalAdmin);
-  assert.equal(restored.SESSION_KEY, originalSession);
+  assert.equal(restored.CORA_ADMIN_PASSWORD, originalAdmin);
+  assert.equal(restored.CORA_SESSION_KEY, originalSession);
   assert.ok(parseBrainAccess(restored.BRAIN_DATABASE_URL));
   console.log("[local-e2e] Older space completion PASS");
   console.log("LINUX LOCAL SPACE E2E PASS");

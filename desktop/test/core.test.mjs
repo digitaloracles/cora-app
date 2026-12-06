@@ -128,15 +128,15 @@ test("LocalSpace generates settings, upgrades older spaces without clobbering, a
   const dir = mkdtempSync(join(tmpdir(), "cora-desktop-local-"));
   try {
     const mgr = new LocalSpaceManager({ root: dir, platform: "linux" });
-    const initial = { ADMIN_PASSWORD: "keep-my-password", SESSION_KEY: "keep-my-session", CUSTOM_FLAG: "yes" };
+    const initial = { CORA_ADMIN_PASSWORD: "keep-my-password", CORA_SESSION_KEY: "keep-my-session", CUSTOM_FLAG: "yes" };
     mgr.writeEnv(initial);
     const upgraded = await mgr.completeOlderSpace({ startBrain: false });
     assert.equal(upgraded.upgraded, true);
     assert.ok(upgraded.added.includes("VAPID_KEY"));
     assert.ok(upgraded.added.includes("BRAIN_DATABASE_URL"));
     const after = mgr.readEnv();
-    assert.equal(after.ADMIN_PASSWORD, "keep-my-password");
-    assert.equal(after.SESSION_KEY, "keep-my-session");
+    assert.equal(after.CORA_ADMIN_PASSWORD, "keep-my-password");
+    assert.equal(after.CORA_SESSION_KEY, "keep-my-session");
     assert.equal(after.CUSTOM_FLAG, "yes");
     const access = parseBrainAccess(after.BRAIN_DATABASE_URL);
     assert.ok(access && access.port >= 5442 && access.password.length === 48);

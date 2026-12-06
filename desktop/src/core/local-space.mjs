@@ -89,9 +89,9 @@ export function ensureSpaceEnv(existing = {}, { homeDir, brainPort = BRAIN_PORT,
   if (!next.PORT) { next.PORT = String(port); added.push("PORT"); }
   if (!next.CORA_LISTEN_HOST) { next.CORA_LISTEN_HOST = "127.0.0.1"; added.push("CORA_LISTEN_HOST"); }
   if (!next.CORA_HOME && homeDir) { next.CORA_HOME = homeDir; added.push("CORA_HOME"); }
-  if (!next.CORA_LOCAL_APP) { next.CORA_LOCAL_APP = "1"; added.push("CORA_LOCAL_APP"); }
-  if (!next.ADMIN_PASSWORD) { next.ADMIN_PASSWORD = randomHex(16); added.push("ADMIN_PASSWORD"); }
-  if (!next.SESSION_KEY) { next.SESSION_KEY = randomHex(32); added.push("SESSION_KEY"); }
+  if (!next.CORA_INSECURE_COOKIES) { next.CORA_INSECURE_COOKIES = "1"; added.push("CORA_INSECURE_COOKIES"); }
+  if (!next.CORA_ADMIN_PASSWORD) { next.CORA_ADMIN_PASSWORD = randomHex(16); added.push("CORA_ADMIN_PASSWORD"); }
+  if (!next.CORA_SESSION_KEY) { next.CORA_SESSION_KEY = randomHex(32); added.push("CORA_SESSION_KEY"); }
   if (!next.VAPID_KEY) { next.VAPID_KEY = randomHex(32); added.push("VAPID_KEY"); }
   if (!next.BRAIN_DATABASE_URL) {
     next.BRAIN_DATABASE_URL = brainURL(randomHex(24), brainPort);
@@ -137,9 +137,9 @@ if [ ! -f "$ENV_FILE" ]; then
 PORT=${port}
 CORA_LISTEN_HOST=127.0.0.1
 CORA_HOME=$CORA_HOME
-CORA_LOCAL_APP=1
-ADMIN_PASSWORD=$(openssl rand -hex 16)
-SESSION_KEY=$(openssl rand -hex 32)
+CORA_INSECURE_COOKIES=1
+CORA_ADMIN_PASSWORD=$(openssl rand -hex 16)
+CORA_SESSION_KEY=$(openssl rand -hex 32)
 VAPID_KEY=$(openssl rand -hex 32)
 BRAIN_DATABASE_URL=postgres://${BRAIN_USER}:$(openssl rand -hex 24)@127.0.0.1:${brainPort}/${BRAIN_DATABASE}
 ENV
@@ -316,7 +316,7 @@ export class LocalSpaceManager {
     let health = null;
     try {
       const res = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(2500) });
-      if (res.ok) health = await res.json();
+      if (res.ok) { const txt = await res.text(); try { health = JSON.parse(txt); } catch { health = { ok: true, text: txt.trim() }; } }
     } catch {}
     const docker = this.platform === "linux" ? await checkDockerReady(this.exec) : null;
     const wsl = this.platform === "win32" ? await checkWslStatus(this.exec) : null;
