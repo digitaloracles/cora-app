@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import net from "node:net";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
@@ -105,7 +105,7 @@ export function isEphemeralAppImageServerDir(serverSrc, env = process.env) {
   if (env?.APPIMAGE && env?.APPDIR) {
     const appDir = resolve(env.APPDIR);
     const resolved = resolve(dir);
-    return resolved === appDir || resolved.startsWith(`${appDir}/`);
+    return resolved === appDir || resolved.startsWith(`${appDir}${sep}`) || resolved.startsWith(`${appDir}/`);
   }
   return false;
 }
