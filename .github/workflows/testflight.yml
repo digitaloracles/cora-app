@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   upload:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -50,6 +50,7 @@ jobs:
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
           xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos
       - name: Generate the Xcode project
         run: |
           brew install xcodegen
@@ -119,7 +120,7 @@ jobs:
           if [ "$UPLOAD" != true ]; then
             ls -la build/export
           fi
-      - name: Check version, signature and push environment
+      - name: Check version, SDK, signature and push environment
         run: |
           # The uploaded package stays with App Store Connect; an export-only run leaves the IPA to inspect.
           APP=build/Cora.xcarchive/Products/Applications/Cora.app
@@ -130,11 +131,128 @@ jobs:
             codesign -d --entitlements :- "$APP" > "$RUNNER_TEMP/entitlements.plist"
             test "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$RUNNER_TEMP/entitlements.plist")" = production
           fi
+          SDK=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$APP/Info.plist")
+          SDK_MAJOR=$(echo "$SDK" | sed -n 's/^iphoneos\([0-9][0-9]*\).*/\1/p')
+          test "${SDK_MAJOR:-0}" -ge 27 || { echo "expected iOS 27 SDK or later, got $SDK"; exit 1; }
+          XCODE_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :DTXcode' "$APP/Info.plist")
           test "$(/usr/libexec/PlistBuddy -c 'Print :CoraPushEnvironment' "$APP/Info.plist")" = production
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE_ID"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = "$VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")" = "$BUILD"
-          echo "Cora iOS $VERSION ($BUILD), push environment production, uploaded: $UPLOAD" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Cora iOS $VERSION ($BUILD), SDK $SDK (Xcode $XCODE_VERSION), push environment production, uploaded: $UPLOAD" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify uploaded build in App Store Connect
+        if: env.UPLOAD == 'true'
+        run: |
+          python3 - <<'PY'
+          import os, sys, time, jwt, requests
+
+          key = open(f"{os.environ['RUNNER_TEMP']}/keys/AuthKey_{os.environ['ASC_KEY_ID']}.p8").read()
+
+          def asc_headers():
+              token = jwt.encode(
+                  {"iss": os.environ["ASC_ISSUER_ID"], "iat": int(time.time()), "exp": int(time.time()) + 600, "aud": "appstoreconnect-v1"},
+                  key,
+                  algorithm="ES256",
+                  headers={"kid": os.environ["ASC_KEY_ID"]},
+              )
+              return {"Authorization": f"Bearer {token}"}
+
+          apps_resp = requests.get(
+              "https://api.appstoreconnect.apple.com/v1/apps",
+              headers=asc_headers(),
+              params={"filter[bundleId]": os.environ["BUNDLE_ID"]},
+              timeout=30,
+          )
+          apps_resp.raise_for_status()
+          apps = apps_resp.json().get("data", [])
+          if not apps:
+              sys.exit(f"No App Store Connect app for {os.environ['BUNDLE_ID']}")
+          app_id = apps[0]["id"]
+          version = os.environ["VERSION"]
+          build_num = os.environ["BUILD"]
+
+          build = None
+          state = None
+          for attempt in range(1, 41):
+              resp = requests.get(
+                  "https://api.appstoreconnect.apple.com/v1/builds",
+                  headers=asc_headers(),
+                  params={
+                      "filter[app]": app_id,
+                      "filter[preReleaseVersion.version]": version,
+                      "filter[version]": build_num,
+                      "limit": 5,
+                  },
+                  timeout=30,
+              )
+              resp.raise_for_status()
+              matches = resp.json().get("data", [])
+              if matches:
+                  build = matches[0]
+                  attrs = build.get("attributes", {})
+                  state = attrs.get("processingState")
+                  print(f"[attempt {attempt}/40] build id={build['id']} version={version} ({build_num}) processingState={state}", flush=True)
+                  if state and state != "PROCESSING":
+                      break
+              else:
+                  print(f"[attempt {attempt}/40] build {version} ({build_num}) not yet listed in App Store Connect", flush=True)
+              time.sleep(15)
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if not build:
+              msg = f"App Store Connect: build {version} ({build_num}) not yet visible after polling (upload accepted by Apple)"
+              print(msg, flush=True)
+              if summary_path:
+                  with open(summary_path, "a") as fh:
+                      fh.write(msg + "\n")
+              sys.exit(0)
+
+          attrs = build.get("attributes", {})
+          build_id = build["id"]
+          internal_state = None
+          external_state = None
+          sdk_builds = []
+          detail_resp = requests.get(
+              f"https://api.appstoreconnect.apple.com/v1/builds/{build_id}",
+              headers=asc_headers(),
+              params={"include": "buildBetaDetail,buildBundles"},
+              timeout=30,
+          )
+          if detail_resp.ok:
+              for inc in detail_resp.json().get("included", []):
+                  inc_type = inc.get("type")
+                  ia = inc.get("attributes", {})
+                  if inc_type == "buildBetaDetails":
+                      internal_state = ia.get("internalBuildState")
+                      external_state = ia.get("externalBuildState")
+                  elif inc_type == "buildBundles":
+                      if ia.get("sdkBuild") or ia.get("platformBuild"):
+                          sdk_builds.append(f"sdkBuild={ia.get('sdkBuild')} platformBuild={ia.get('platformBuild')}")
+          if internal_state is None:
+              beta_resp = requests.get(
+                  f"https://api.appstoreconnect.apple.com/v1/builds/{build_id}/buildBetaDetail",
+                  headers=asc_headers(),
+                  timeout=30,
+              )
+              if beta_resp.ok:
+                  beta_attrs = beta_resp.json().get("data", {}).get("attributes", {})
+                  internal_state = beta_attrs.get("internalBuildState")
+                  external_state = beta_attrs.get("externalBuildState")
+
+          msg = (
+              f"App Store Connect build {version} ({build_num}) [id={build_id}]: "
+              f"processingState={state}, usesNonExemptEncryption={attrs.get('usesNonExemptEncryption')}, "
+              f"internalBuildState={internal_state}, externalBuildState={external_state}"
+              + (f", bundles=[{'; '.join(sdk_builds)}]" if sdk_builds else "")
+          )
+          print(msg)
+          if summary_path:
+              with open(summary_path, "a") as fh:
+                  fh.write(msg + "\n")
+
+          if state in ("INVALID", "FAILED"):
+              sys.exit(f"App Store Connect marked build {version} ({build_num}) as {state}")
+          PY
       - name: Remove the keys
         if: always()
         run: |
