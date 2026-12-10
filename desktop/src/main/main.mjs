@@ -562,7 +562,7 @@ class CoraDesktopApp {
     const splitX = showBrowser ? Math.round(width * 0.54) : width;
 
     // Detach all panel views except the selected one in panel mode
-    const shouldShowPanel = this.mode === "panel" && Boolean(selected) && this.spaces.has(selected) && !this.unrequestedLink;
+    const shouldShowPanel = this.mode === "panel" && Boolean(selected) && this.spaces.has(selected) && !this.spaces.get(selected)?.revoked && !this.unrequestedLink;
     for (const [server, view] of this.panelViews.entries()) {
       const want = shouldShowPanel && server === selected;
       if (want) {
@@ -660,6 +660,7 @@ class CoraDesktopApp {
         entry.revoked = true;
         entry.connected = false;
         entry.abortStream?.();
+        this.layoutViews();
       }
       entry.error = error.message || String(error);
       this.broadcastState();
@@ -677,6 +678,15 @@ class CoraDesktopApp {
         this.broadcastState();
       },
       onEvent: (ev) => {
+        if (ev.type === "access-revoked") {
+          entry.revoked = true;
+          entry.connected = false;
+          entry.error = "Accesso dell'app non valido o revocato.";
+          entry.abortStream?.();
+          this.layoutViews();
+          this.broadcastState();
+          return;
+        }
         if (ev.type === "page-command" && ev.payload) {
           this.pageBridge.receive(ev.payload, entry.client);
           return;
@@ -711,6 +721,7 @@ class CoraDesktopApp {
         if (error?.unauthorized) {
           entry.revoked = true;
           entry.error = error.message;
+          this.layoutViews();
           this.broadcastState();
           return;
         }
