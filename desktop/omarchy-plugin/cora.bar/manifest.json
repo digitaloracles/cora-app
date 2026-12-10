@@ -21,7 +21,7 @@
       "cora-quotas"
     ],
     "allowMultiple": false,
-    "defaultSection": "right",
+    "defaultSection": "tray",
     "defaults": {
       "showAllWindows": true,
       "maxGroups": 8

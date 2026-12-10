@@ -86,22 +86,20 @@ function copyTreeIfChanged(sourceDir, destDir) {
 }
 
 function shellJsonHasWidget(shellJsonPath, pluginId) {
-  if (!existsSync(shellJsonPath)) return { present: false, hasTray: false };
+  if (!existsSync(shellJsonPath)) return false;
   try {
     const parsed = JSON.parse(readFileSync(shellJsonPath, "utf8"));
     const layout = parsed?.bar?.layout || {};
-    let present = false;
-    let hasTray = false;
     for (const entries of Object.values(layout)) {
       if (!Array.isArray(entries)) continue;
       for (const item of entries) {
-        if (item?.id === pluginId) present = true;
-        if (item?.id === "omarchy.tray") hasTray = true;
+        const id = typeof item === "string" ? item : item?.id;
+        if (id === pluginId) return true;
       }
     }
-    return { present, hasTray };
+    return false;
   } catch {
-    return { present: false, hasTray: false };
+    return false;
   }
 }
 
@@ -148,14 +146,11 @@ export async function syncOmarchyPlugin({
   }
 
   const shellJsonPath = join(omarchyDir, "shell.json");
-  const { present, hasTray } = shellJsonHasWidget(shellJsonPath, OMARCHY_PLUGIN_ID);
+  const present = shellJsonHasWidget(shellJsonPath, OMARCHY_PLUGIN_ID);
   let enabledNow = false;
   if (!marker.enabledOnce && !present) {
     try {
-      const args = hasTray
-        ? ["plugin", "enable", OMARCHY_PLUGIN_ID, "--before", "omarchy.tray"]
-        : ["plugin", "enable", OMARCHY_PLUGIN_ID];
-      await exec("omarchy", args, env);
+      await exec("omarchy", ["plugin", "enable", OMARCHY_PLUGIN_ID, "--section", "tray"], env);
       enabledNow = true;
     } catch {
       try {

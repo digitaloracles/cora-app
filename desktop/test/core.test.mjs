@@ -685,6 +685,7 @@ test("SpaceStorage pins accounts per space, buildBarSnapshot groups quotas witho
     assert.equal(manifest.id, OMARCHY_PLUGIN_ID);
     assert.deepEqual(manifest.kinds, ["bar-widget"]);
     assert.equal(manifest.entryPoints.barWidget, "Panel.qml");
+    assert.equal(manifest.barWidget.defaultSection, "tray");
 
     store.removeConnection("https://notseb.usecora.space");
     assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), []);
@@ -693,17 +694,18 @@ test("SpaceStorage pins accounts per space, buildBarSnapshot groups quotas witho
   }
 });
 
-test("syncOmarchyPlugin installs bundled cora.bar idempotently and enables once without overriding user removal", async () => {
+test("syncOmarchyPlugin installs bundled cora.bar in tray drawer by default and preserves user placement/removal", async () => {
+  const src = resolveBundledOmarchyPluginDir({ rootDir: join(__dirname, "..") });
+  assert.ok(src && existsSync(join(src, "Panel.qml")), "bundled cora.bar plugin must exist");
+
+  // 1. Fresh install: enables in collapsible tray drawer (--section tray), then idempotent on second run even if removed
   const dir = mkdtempSync(join(tmpdir(), "cora-omarchy-sync-"));
   try {
     const omarchyDir = join(dir, ".config", "omarchy");
     mkdirSync(join(omarchyDir, "plugins"), { recursive: true });
     writeFileSync(join(omarchyDir, "shell.json"), JSON.stringify({
-      bar: { layout: { left: [{ id: "omarchy.workspaces" }], right: [{ id: "omarchy.tray" }] } },
+      bar: { layout: { left: [{ id: "omarchy.workspaces" }], right: [{ id: "omarchy.tray" }], tray: [] } },
     }, null, 2));
-
-    const src = resolveBundledOmarchyPluginDir({ rootDir: join(__dirname, "..") });
-    assert.ok(src && existsSync(join(src, "Panel.qml")), "bundled cora.bar plugin must exist");
 
     const calls = [];
     const fakeExec = async (cmd, args) => {
@@ -714,16 +716,17 @@ test("syncOmarchyPlugin installs bundled cora.bar idempotently and enables once 
     const env = { XDG_CONFIG_HOME: join(dir, ".config"), XDG_RUNTIME_DIR: dir };
     assert.equal(barStatePath({ env, homeDir: dir }), join(dir, "cora", "bar-state.json"));
 
-    // First sync: copies plugin, rescans, enables before omarchy.tray
     const r1 = await syncOmarchyPlugin({ homeDir: dir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
     assert.equal(r1.installed, true);
     assert.equal(r1.changed, true);
     assert.equal(r1.enabledNow, true);
     assert.equal(existsSync(join(omarchyDir, "plugins", OMARCHY_PLUGIN_ID, "Panel.qml")), true);
-    assert.ok(calls.some((c) => c[0] === "omarchy-shell" && c.includes("rescanPlugins")));
-    assert.ok(calls.some((c) => c[0] === "omarchy" && c.includes("enable") && c.includes(OMARCHY_PLUGIN_ID) && c.includes("--before")));
+    assert.deepEqual(calls, [
+      ["omarchy-shell", "shell", "rescanPlugins"],
+      ["omarchy", "plugin", "enable", OMARCHY_PLUGIN_ID, "--section", "tray"],
+    ]);
 
-    // Second sync (even if user removed cora.bar from shell.json): idempotent, no re-enable!
+    // Second sync (even if user removed cora.bar from shell.json): idempotent, no re-enable
     calls.length = 0;
     const r2 = await syncOmarchyPlugin({ homeDir: dir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
     assert.equal(r2.installed, true);
@@ -732,5 +735,66 @@ test("syncOmarchyPlugin installs bundled cora.bar idempotently and enables once 
     assert.equal(calls.length, 0, "must not rescan or re-enable when unchanged and already enabled once");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. Already present in tray or right without marker: respects existing placement and records enabledOnce
+  for (const layout of [
+    { tray: [{ id: OMARCHY_PLUGIN_ID }], right: [{ id: "omarchy.tray" }] },
+    { tray: [], right: [OMARCHY_PLUGIN_ID, { id: "omarchy.tray" }] },
+  ]) {
+    const existingDir = mkdtempSync(join(tmpdir(), "cora-omarchy-existing-"));
+    try {
+      const omarchyDir = join(existingDir, ".config", "omarchy");
+      mkdirSync(join(omarchyDir, "plugins"), { recursive: true });
+      writeFileSync(join(omarchyDir, "shell.json"), JSON.stringify({ bar: { layout } }, null, 2));
+
+      const calls = [];
+      const fakeExec = async (cmd, args) => {
+        calls.push([cmd, ...args]);
+        return { stdout: "", stderr: "" };
+      };
+      const stateDir = join(existingDir, "cora-state");
+      const env = { XDG_CONFIG_HOME: join(existingDir, ".config"), XDG_RUNTIME_DIR: existingDir };
+
+      const r1 = await syncOmarchyPlugin({ homeDir: existingDir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+      assert.equal(r1.alreadyPresent, true);
+      assert.equal(r1.enabledNow, false);
+      assert.deepEqual(calls, [["omarchy-shell", "shell", "rescanPlugins"]]);
+
+      calls.length = 0;
+      const r2 = await syncOmarchyPlugin({ homeDir: existingDir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+      assert.equal(r2.changed, false);
+      assert.equal(r2.enabledNow, false);
+      assert.equal(calls.length, 0);
+    } finally {
+      rmSync(existingDir, { recursive: true, force: true });
+    }
+  }
+
+  // 3. Fallback to plain enable if --section tray is rejected
+  const fbDir = mkdtempSync(join(tmpdir(), "cora-omarchy-fallback-"));
+  try {
+    const omarchyDir = join(fbDir, ".config", "omarchy");
+    mkdirSync(join(omarchyDir, "plugins"), { recursive: true });
+    writeFileSync(join(omarchyDir, "shell.json"), JSON.stringify({ bar: { layout: { right: [] } } }, null, 2));
+
+    const calls = [];
+    const fakeExec = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args.includes("--section")) throw new Error("unsupported section");
+      return { stdout: "", stderr: "" };
+    };
+    const stateDir = join(fbDir, "cora-state");
+    const env = { XDG_CONFIG_HOME: join(fbDir, ".config"), XDG_RUNTIME_DIR: fbDir };
+
+    const r = await syncOmarchyPlugin({ homeDir: fbDir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+    assert.equal(r.enabledNow, true);
+    assert.deepEqual(calls, [
+      ["omarchy-shell", "shell", "rescanPlugins"],
+      ["omarchy", "plugin", "enable", OMARCHY_PLUGIN_ID, "--section", "tray"],
+      ["omarchy", "plugin", "enable", OMARCHY_PLUGIN_ID],
+    ]);
+  } finally {
+    rmSync(fbDir, { recursive: true, force: true });
   }
 });
