@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       cora_ref:
-        description: digitaloracles/cora ref for the update checks
-        default: main
+        description: digitaloracles/cora ref for the update checks (defaults to CORA_SERVER, else CORA_REF variable, else main; a v* tag takes CORA_SERVER)
+        required: false
       language:
         description: Language of the simulator screenshots
         type: choice
@@ -132,14 +132,22 @@ jobs:
   updates:
     runs-on: macos-15
     timeout-minutes: 45
-    env:
-      CORA_REF: ${{ inputs.cora_ref || 'main' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve Cora server ref
+        id: cora-ref
+        env:
+          INPUT: ${{ inputs.cora_ref }}
+          VARIABLE: ${{ vars.CORA_REF }}
+        run: |
+          REF="$(scripts/server-ref.sh "$GITHUB_REF" "$INPUT" "$VARIABLE")"
+          echo "digitaloracles/cora $REF"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "CORA_REF=$REF" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           repository: digitaloracles/cora
-          ref: ${{ env.CORA_REF }}
+          ref: ${{ steps.cora-ref.outputs.ref }}
           path: cora
       - uses: actions/setup-node@v4
         with:

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  cpSync,
   createReadStream,
   createWriteStream,
   existsSync,
@@ -80,6 +81,33 @@ export function resolveBundledServerDir({ resourcesPath = process.resourcesPath 
     if (existsSync(join(dir, "src", "main.js"))) return dir;
   }
   return "";
+}
+
+export function readBundledServerInfo(serverSrc) {
+  if (!serverSrc || !existsSync(serverSrc)) return { version: "", commit: "" };
+  let version = "";
+  let commit = "";
+  try {
+    const pkg = JSON.parse(readFileSync(join(serverSrc, "package.json"), "utf8"));
+    if (typeof pkg?.version === "string") version = pkg.version.trim();
+  } catch {}
+  try {
+    const meta = JSON.parse(readFileSync(join(serverSrc, ".cora-bundled-version.json"), "utf8"));
+    if (typeof meta?.commit === "string") commit = meta.commit.trim();
+  } catch {}
+  return { version, commit };
+}
+
+export function isEphemeralAppImageServerDir(serverSrc, env = process.env) {
+  const dir = String(serverSrc || "");
+  if (!dir) return false;
+  if (/^\/tmp\/\.mount_/.test(dir)) return true;
+  if (env?.APPIMAGE && env?.APPDIR) {
+    const appDir = resolve(env.APPDIR);
+    const resolved = resolve(dir);
+    return resolved === appDir || resolved.startsWith(`${appDir}/`);
+  }
+  return false;
 }
 
 export function computeBoxHash(boxDir) {
@@ -1087,23 +1115,25 @@ export class LocalSpaceManager {
       brain = await this.ensureBrainContainer(envObj);
     }
 
+    const { dir: runtimeServerSrc } = this.preparePersistentServerDir(serverSrc);
+
     let box = { skipped: true };
     if (ensureBox) {
       onProgress("Checking agent container image (cora-box)…");
-      box = await this.ensureBoxImage({ serverSrc, onProgress });
+      box = await this.ensureBoxImage({ serverSrc: runtimeServerSrc, onProgress });
     }
 
     onProgress("Installing cora-local.service…");
     const nodeCmd = this.nodeBin
       ? { command: this.nodeBin, envExtra: {} }
       : await resolveNodeCommand({ exec: this.exec, platform: this.platform });
-    const unit = await this.installSystemdUnit({ serverSrc, start: true, nodeCmd });
+    const unit = await this.installSystemdUnit({ serverSrc: runtimeServerSrc, start: true, nodeCmd });
 
     let pid = null;
     const alreadyHealthy = await this.probeHealth(activePort);
     if (!alreadyHealthy && !unit.active) {
       onProgress("Starting persistent local Cora server…");
-      const started = await this.startDetachedServer({ serverSrc, envObj, nodeCmd });
+      const started = await this.startDetachedServer({ serverSrc: runtimeServerSrc, envObj, nodeCmd });
       pid = started.pid;
     }
 
@@ -1115,7 +1145,7 @@ export class LocalSpaceManager {
       upgraded,
       running: true,
       port: activePort,
-      serverSrc,
+      serverSrc: runtimeServerSrc,
       unitPath: unit.unitPath,
       systemdActive: unit.active,
       pid,
@@ -1168,9 +1198,79 @@ export class LocalSpaceManager {
     return { stopped: true, port };
   }
 
-  /** Completes an older space missing BRAIN_DATABASE_URL or VAPID_KEY while preserving all earlier settings. */
-  async completeOlderSpace({ startBrain = true } = {}) {
-    if (!this.exists()) return { upgraded: false, added: [] };
+  preparePersistentServerDir(serverSrc) {
+    if (this.platform !== "linux" || !serverSrc || !isEphemeralAppImageServerDir(serverSrc, this.env)) {
+      return { dir: serverSrc, synced: false };
+    }
+    const targetDir = join(this.root, "server");
+    if (resolve(serverSrc) === resolve(targetDir)) {
+      return { dir: targetDir, synced: false };
+    }
+    const incoming = readBundledServerInfo(serverSrc);
+    const markerPath = join(targetDir, ".cora-synced-version.json");
+    if (existsSync(join(targetDir, "src", "main.js")) && existsSync(markerPath)) {
+      try {
+        const current = JSON.parse(readFileSync(markerPath, "utf8"));
+        if (incoming.version && current.version === incoming.version && (!incoming.commit || current.commit === incoming.commit)) {
+          return { dir: targetDir, synced: false };
+        }
+      } catch {}
+    }
+    mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    const stageDir = join(this.root, `.server-stage-${process.pid}-${Date.now()}`);
+    rmSync(stageDir, { recursive: true, force: true });
+    cpSync(serverSrc, stageDir, { recursive: true, dereference: true });
+    writeFileSync(
+      join(stageDir, ".cora-synced-version.json"),
+      JSON.stringify({ version: incoming.version, commit: incoming.commit, syncedAt: new Date().toISOString() }, null, 2) + "\n",
+      "utf8",
+    );
+    const backupDir = join(this.root, `.server-prev-${process.pid}-${Date.now()}`);
+    if (existsSync(targetDir)) renameSync(targetDir, backupDir);
+    renameSync(stageDir, targetDir);
+    rmSync(backupDir, { recursive: true, force: true });
+    return { dir: targetDir, synced: true };
+  }
+
+  async restartLinuxLocalServer({ serverSrc, envObj, port }) {
+    const nodeCmd = this.nodeBin
+      ? { command: this.nodeBin, envExtra: {} }
+      : await resolveNodeCommand({ exec: this.exec, platform: this.platform });
+    const unitPath = systemdUnitPath(this.env);
+    const systemd = await checkSystemdUnitStatus(this.exec, unitPath);
+    if (systemd.installed || systemd.active) {
+      await this.installSystemdUnit({ serverSrc, start: false, nodeCmd });
+    }
+    let restartedViaSystemd = false;
+    if (systemd.available && (systemd.active || systemd.installed)) {
+      try {
+        await this.exec("systemctl", ["--user", "daemon-reload"], { timeout: 10000 });
+        await this.exec("systemctl", ["--user", "restart", SYSTEMD_SERVICE], { timeout: 15000 });
+        restartedViaSystemd = true;
+      } catch {}
+    }
+    if (!restartedViaSystemd) {
+      if (existsSync(this.pidFile)) {
+        const oldPid = Number(readFileSync(this.pidFile, "utf8").trim());
+        if (oldPid > 1) {
+          try { process.kill(oldPid, "SIGTERM"); } catch {}
+        }
+        rmSync(this.pidFile, { force: true });
+      }
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if (await isPortFree(port)) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await this.startDetachedServer({ serverSrc, envObj, nodeCmd });
+    }
+    const health = await this.waitForHealth(port, 30000);
+    return { restarted: true, via: restartedViaSystemd ? "systemd" : "detached", health };
+  }
+
+  /** Completes an older space missing BRAIN_DATABASE_URL or VAPID_KEY and restarts a running Linux space when the bundled server version changes. */
+  async completeOlderSpace({ startBrain = true, syncRunningServer = true } = {}) {
+    if (!this.exists()) return { upgraded: false, added: [], restarted: false };
     const current = this.readEnv();
     const port = Number(current.PORT) || Number(this.env.CORA_LOCAL_PORT) || LOCAL_PORT;
     const freeBrain = await firstFreePort(Number(this.env.CORA_BRAIN_PORT) || BRAIN_PORT, 20);
@@ -1193,15 +1293,57 @@ export class LocalSpaceManager {
         await this.exec("wsl.exe", ["-d", distro, "--", "bash", "-lc", syncCmd], { timeout: 10000 }).catch(() => {});
       }
     }
-    return { upgraded: added.length > 0, added, env, brain };
+
+    let restarted = false;
+    let previousVersion = "";
+    let serverVersion = "";
+    let restartVia = "";
+    if (syncRunningServer && this.platform === "linux") {
+      const rawServerSrc = this.resolveServerDir();
+      if (rawServerSrc) {
+        const { dir: targetServerSrc, synced } = this.preparePersistentServerDir(rawServerSrc);
+        const bundled = readBundledServerInfo(targetServerSrc);
+        const health = await this.probeHealth(port);
+        if (health) {
+          previousVersion = health.version || "";
+          const unitPath = systemdUnitPath(this.env);
+          const unitText = existsSync(unitPath) ? readFileSync(unitPath, "utf8") : "";
+          const expectedEntry = join(targetServerSrc, "src", "main.js");
+          const versionMismatch = Boolean(bundled.version && health.version && bundled.version !== health.version);
+          const commitMismatch = Boolean(bundled.commit && health.commit && bundled.commit !== health.commit);
+          const unitMismatch = Boolean(unitText && !unitText.includes(expectedEntry));
+          if (added.length > 0 || synced || versionMismatch || commitMismatch || unitMismatch) {
+            const res = await this.restartLinuxLocalServer({ serverSrc: targetServerSrc, envObj: env, port });
+            restarted = res.restarted;
+            restartVia = res.via;
+            serverVersion = res.health?.version || bundled.version || "";
+          } else {
+            serverVersion = health.version || bundled.version || "";
+          }
+        }
+      }
+    }
+
+    return { upgraded: added.length > 0 || restarted, added, env, brain, restarted, restartVia, previousVersion, serverVersion };
   }
 
   async probeHealth(port = LOCAL_PORT) {
     try {
       const res = await this.fetchImpl(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(2000) });
       if (!res.ok) return null;
+      const version = res.headers?.get?.("x-cora-release-version")?.trim() || "";
+      const commit = res.headers?.get?.("x-cora-release-commit")?.trim() || "";
       const text = await res.text();
-      try { return JSON.parse(text); } catch { return { status: text.trim() || "ok" }; }
+      let payload;
+      try {
+        const parsed = JSON.parse(text);
+        payload = parsed && typeof parsed === "object" ? parsed : { status: String(parsed || "ok") };
+      } catch {
+        payload = { status: text.trim() || "ok" };
+      }
+      if (version && !payload.version) payload.version = version;
+      if (commit && !payload.commit) payload.commit = commit;
+      return payload;
     } catch {
       return null;
     }
