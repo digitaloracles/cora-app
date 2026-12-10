@@ -269,15 +269,21 @@ function renderLiveView(pane, space) {
     </div>
   ` : "";
 
+  const pinnedSet = new Set(space.pinnedAccounts || []);
   const quotasHtml = accounts.length ? `
     <div>
       <div class="section-label">${esc(tr("quotas"))}</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:6px">
-        ${accounts.map((acc) => `
+        ${accounts.map((acc) => {
+          const isPinned = pinnedSet.has(acc.id);
+          return `
           <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <strong>${esc(acc.label || acc.provider)}</strong>
-              <span class="badge">${esc(acc.plan || acc.status)}</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <strong style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(acc.label || acc.provider)}</strong>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <span class="badge">${esc(acc.plan || acc.status)}</span>
+                <button type="button" class="pin-btn ${isPinned ? "pinned" : ""}" data-pin-account="${esc(acc.id)}" aria-pressed="${isPinned ? "true" : "false"}" title="${esc(tr(isPinned ? "unpinTooltip" : "pinTooltip"))}">${esc(tr(isPinned ? "pinnedInBar" : "pinInBar"))}</button>
+              </div>
             </div>
             <div class="small muted">${esc(acc.email)}</div>
             ${acc.usage.windows.map((w) => {
@@ -293,7 +299,8 @@ function renderLiveView(pane, space) {
               `;
             }).join("")}
           </div>
-        `).join("")}
+        `;
+        }).join("")}
       </div>
     </div>
   ` : "";
@@ -377,6 +384,9 @@ function renderLiveView(pane, space) {
     btn.addEventListener("click", () => {
       window.coraDesktop.answerChoice(space.connection.server, btn.dataset.answerChoice, Number(btn.dataset.choiceIndex));
     });
+  });
+  pane.querySelectorAll("[data-pin-account]").forEach((btn) => {
+    btn.addEventListener("click", () => window.coraDesktop.togglePin(space.connection.server, btn.dataset.pinAccount));
   });
   pane.querySelectorAll("[data-dismiss-choice]").forEach((btn) => {
     btn.addEventListener("click", () => {

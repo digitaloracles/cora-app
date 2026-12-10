@@ -30,7 +30,8 @@
     "files": [
       "src/**/*",
       "assets/**/*",
-      "package.json"
+      "package.json",
+      "omarchy-plugin/**/*"
     ],
     "protocols": [
       {
@@ -97,6 +98,13 @@
       {
         "from": "server-bundle/node_modules",
         "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "omarchy-plugin",
+        "to": "omarchy-plugin",
         "filter": [
           "**/*"
         ]

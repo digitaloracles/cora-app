@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildHeatmap, decodeServerEvent, decodeSnapshot, formatTokens, quotaLevel } from "../src/core/models.mjs";
+import { buildBarSnapshot, buildHeatmap, decodeServerEvent, decodeSnapshot, formatTokens, quotaLevel } from "../src/core/models.mjs";
+import { barStatePath, OMARCHY_PLUGIN_ID, resolveBundledOmarchyPluginDir, syncOmarchyPlugin, writeBarState } from "../src/core/omarchy.mjs";
 import { authorizeURL, isLoopback, newState, normalizeOrigin, panelChallenge, parseConnectLink, parseSessionCookie } from "../src/core/pairing.mjs";
 import { SpaceStorage } from "../src/core/storage.mjs";
 import http from "node:http";
@@ -564,6 +565,159 @@ test("LocalSpace view starts in loading/unknown state before status() resolves a
       unitCard(describeLocalSpaceView(makeLinuxStatus({ installed: false, active: false, enabled: false, available: true, state: "not-installed" }, false), { platform: "linux", tr: trEn })),
       "Not installed",
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SpaceStorage pins accounts per space, buildBarSnapshot groups quotas without secrets, and Omarchy plugin Model.js parses state", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cora-pins-test-"));
+  try {
+    const store = new SpaceStorage({ dir });
+    store.saveConnection({ server: "https://notseb.usecora.space", spaceName: "notseb", userName: "Seb", deviceId: "dev1" }, "cora_app_super_secret_token", { name: "__Host-cora_session", value: "v3.secret.cookie" });
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), []);
+    store.togglePinned("https://notseb.usecora.space", "acc-claude");
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), ["acc-claude"]);
+    store.togglePinned("https://notseb.usecora.space", "acc-codex");
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), ["acc-claude", "acc-codex"]);
+    store.togglePinned("https://notseb.usecora.space", "acc-claude");
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), ["acc-codex"]);
+
+    const sampleSpace = {
+      connection: { server: "https://notseb.usecora.space", spaceName: "notseb" },
+      connected: true,
+      revoked: false,
+      error: "",
+      snapshot: {
+        space: { name: "notseb" },
+        agents: [{ id: "ag1", name: "Radix", state: "working", enabled: true, color: "#f2a93b", live: [{ lastStep: { text: "Checking bar" } }] }],
+        choices: [],
+        plans: { open: [{ id: "p1", name: "Omarchy bar", items: ["a"], done: 0 }], history: [], next: null },
+        accounts: [
+          {
+            id: "acc-claude",
+            provider: "claude",
+            label: "Claude Max",
+            email: "seb@example.com",
+            plan: "max",
+            status: "ready",
+            usage: {
+              state: "ready",
+              windows: [
+                { id: "five_hour", kind: "session", label: "5-hour", group: "", usedPercent: 34, leftPercent: 66, resetsAt: new Date(Date.now() + 7200000).toISOString(), minutes: 300 },
+                { id: "seven_day", kind: "weekly", label: "7-day", group: "", usedPercent: 84, leftPercent: 16, resetsAt: new Date(Date.now() + 86400000).toISOString(), minutes: 10080 },
+              ],
+              balances: [],
+            },
+          },
+          {
+            id: "acc-codex",
+            provider: "codex",
+            label: "Codex Pro",
+            email: "seb@example.com",
+            plan: "pro",
+            status: "ready",
+            usage: {
+              state: "ready",
+              windows: [
+                { id: "five_hour", kind: "session", label: "5-hour", group: "", usedPercent: 95, leftPercent: 5, resetsAt: new Date(Date.now() + 1800000).toISOString(), minutes: 300 },
+              ],
+              balances: [],
+            },
+          },
+        ],
+      },
+    };
+
+    // Unpinned default: shows ALL accounts with quota readings
+    const allSnap = buildBarSnapshot({ spaces: [sampleSpace], pinsByServer: {}, appVersion: "0.4.1", pid: 42, appCommand: "/home/u/.local/bin/cora", running: true });
+    assert.equal(allSnap.workingCount, 1);
+    assert.equal(allSnap.activePlans, 1);
+    assert.equal(allSnap.barGroups.length, 2);
+    assert.equal(allSnap.barGroups[0].provider, "claude");
+    assert.equal(allSnap.barGroups[0].items[0].lines.length, 2);
+    assert.equal(allSnap.barGroups[0].items[0].lines[0].tag, "5h");
+    assert.equal(allSnap.barGroups[0].items[0].lines[0].value, "66%");
+    assert.equal(allSnap.barGroups[0].items[0].lines[1].tag, "7d");
+    assert.equal(allSnap.barGroups[0].items[0].lines[1].value, "16%");
+    assert.equal(allSnap.barGroups[1].items[0].level, "critical");
+
+    // Pinned filter: shows only pinned account
+    const pinnedSnap = buildBarSnapshot({ spaces: [sampleSpace], pinsByServer: store.allPins(), appVersion: "0.4.1", pid: 42, running: true });
+    assert.equal(pinnedSnap.barGroups.length, 1);
+    assert.equal(pinnedSnap.barGroups[0].provider, "codex");
+
+    // Must never leak tokens or cookies
+    const rawJson = JSON.stringify(allSnap);
+    assert.ok(!rawJson.includes("cora_app_super_secret_token"));
+    assert.ok(!rawJson.includes("v3.secret.cookie"));
+
+    // Atomic bar-state write + Model.js contract verification
+    const stateFile = join(dir, "runtime", "cora", "bar-state.json");
+    writeBarState(allSnap, { path: stateFile });
+    assert.equal(existsSync(stateFile), true);
+
+    const modelSrc = readFileSync(join(__dirname, "..", "omarchy-plugin", OMARCHY_PLUGIN_ID, "Model.js"), "utf8").replace(/^\.pragma library\s*/m, "");
+    const modelApi = new Function(`${modelSrc}; return { parseState, visibleBarGroups, worstLevel, formatReset, formatAgo, summaryTooltip, iconForProvider };`)();
+    const parsed = modelApi.parseState(readFileSync(stateFile, "utf8"));
+    assert.equal(parsed.running, true);
+    assert.equal(parsed.barGroups.length, 2);
+    assert.equal(modelApi.worstLevel(parsed), "critical");
+    assert.equal(modelApi.iconForProvider("claude"), "icons/claude.svg");
+    assert.match(modelApi.summaryTooltip(parsed), /notseb/);
+    assert.equal(modelApi.parseState("{broken").running, false);
+
+    // Manifest schema sanity
+    const manifest = JSON.parse(readFileSync(join(__dirname, "..", "omarchy-plugin", OMARCHY_PLUGIN_ID, "manifest.json"), "utf8"));
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.id, OMARCHY_PLUGIN_ID);
+    assert.deepEqual(manifest.kinds, ["bar-widget"]);
+    assert.equal(manifest.entryPoints.barWidget, "Panel.qml");
+
+    store.removeConnection("https://notseb.usecora.space");
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("syncOmarchyPlugin installs bundled cora.bar idempotently and enables once without overriding user removal", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cora-omarchy-sync-"));
+  try {
+    const omarchyDir = join(dir, ".config", "omarchy");
+    mkdirSync(join(omarchyDir, "plugins"), { recursive: true });
+    writeFileSync(join(omarchyDir, "shell.json"), JSON.stringify({
+      bar: { layout: { right: [{ id: "omarchy.tray" }] } },
+    }, null, 2));
+
+    const src = resolveBundledOmarchyPluginDir({ rootDir: join(__dirname, "..") });
+    assert.ok(src && existsSync(join(src, "Panel.qml")), "bundled cora.bar plugin must exist");
+
+    const calls = [];
+    const fakeExec = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { stdout: "", stderr: "" };
+    };
+    const stateDir = join(dir, "cora-state");
+    const env = { XDG_CONFIG_HOME: join(dir, ".config"), XDG_RUNTIME_DIR: dir };
+    assert.equal(barStatePath({ env, homeDir: dir }), join(dir, "cora", "bar-state.json"));
+
+    // First sync: copies plugin, rescans, enables before omarchy.tray
+    const r1 = await syncOmarchyPlugin({ homeDir: dir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+    assert.equal(r1.installed, true);
+    assert.equal(r1.changed, true);
+    assert.equal(r1.enabledNow, true);
+    assert.equal(existsSync(join(omarchyDir, "plugins", OMARCHY_PLUGIN_ID, "Panel.qml")), true);
+    assert.ok(calls.some((c) => c[0] === "omarchy-shell" && c.includes("rescanPlugins")));
+    assert.ok(calls.some((c) => c[0] === "omarchy" && c.includes("enable") && c.includes(OMARCHY_PLUGIN_ID) && c.includes("--before")));
+
+    // Second sync (even if user removed cora.bar from shell.json): idempotent, no re-enable!
+    calls.length = 0;
+    const r2 = await syncOmarchyPlugin({ homeDir: dir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+    assert.equal(r2.installed, true);
+    assert.equal(r2.changed, false);
+    assert.equal(r2.enabledNow, false);
+    assert.equal(calls.length, 0, "must not rescan or re-enable when unchanged and already enabled once");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

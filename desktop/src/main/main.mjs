@@ -1,11 +1,13 @@
 import { app, BrowserWindow, Menu, Tray, WebContentsView, ipcMain, nativeImage, safeStorage, session, shell } from "electron";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { hostname, release } from "node:os";
+import { homedir, hostname, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CoraClient, exchangePairing } from "../core/client.mjs";
 import { getDictionary, resolveLocale, t } from "../core/i18n.mjs";
 import { LocalSpaceManager, LOCAL_SERVER } from "../core/local-space.mjs";
+import { buildBarSnapshot } from "../core/models.mjs";
+import { barStatePath, resolveBundledOmarchyPluginDir, syncOmarchyPlugin, writeBarState } from "../core/omarchy.mjs";
 import { authorizeURL, newState, normalizeOrigin, panelChallenge, parseConnectLink } from "../core/pairing.mjs";
 import { SpaceStorage } from "../core/storage.mjs";
 import { checkLatestRelease, downloadAndVerifyUpdate, installVerifiedUpdate } from "../core/updates.mjs";
@@ -28,6 +30,15 @@ const LOCALE = resolveLocale(parseArgValue("--locale") || process.env.CORA_LOCAL
 const APP_VERSION = parseArgValue("--version-override") || process.env.CORA_APP_VERSION || PKG.version;
 const OPEN_POPOVER_AT_START = process.argv.includes("--open-popover");
 const START_MODE = parseArgValue("--mode") || "";
+const BAR_STATE_OVERRIDE = parseArgValue("--bar-state-path") || process.env.CORA_BAR_STATE_PATH || "";
+
+function resolveAppCommand() {
+  if (process.env.APPIMAGE && existsSync(process.env.APPIMAGE)) return process.env.APPIMAGE;
+  const userBin = join(homedir(), ".local", "bin", "cora");
+  if (existsSync(userBin)) return userBin;
+  if (app.isPackaged && process.execPath) return process.execPath;
+  return "cora";
+}
 
 if (process.argv.includes("--version") || process.argv.includes("-v")) {
   console.log(`Cora ${APP_VERSION}`);
@@ -258,6 +269,10 @@ class CoraDesktopApp {
     }
     this.refreshLocalStatus().catch(() => {});
     this.checkForUpdates().catch(() => {});
+    if (process.platform === "linux" && !CUSTOM_DATA_DIR) {
+      const pluginSrc = resolveBundledOmarchyPluginDir({ rootDir: ROOT_DIR, resourcesPath: process.resourcesPath });
+      syncOmarchyPlugin({ stateDir: join(app.getPath("userData"), "cora-state"), sourceDir: pluginSrc, appVersion: APP_VERSION }).catch(() => {});
+    }
 
     // Handle cora:// link passed on initial argv
     const initialLink = process.argv.find((arg) => typeof arg === "string" && arg.startsWith("cora://"));
@@ -273,7 +288,21 @@ class CoraDesktopApp {
       }
     } catch {}
     app.on("second-instance", (_event, argv) => {
-      const link = argv.find((arg) => typeof arg === "string" && arg.startsWith("cora://"));
+      const list = Array.isArray(argv) ? argv : [];
+      const pinIdx = list.indexOf("--toggle-pin");
+      if (pinIdx >= 0 && pinIdx + 2 < list.length) {
+        this.togglePin(list[pinIdx + 1], list[pinIdx + 2]);
+        return;
+      }
+      if (list.includes("--refresh")) {
+        this.refreshAllSpaces().catch(() => {});
+        return;
+      }
+      const modeIdx = list.indexOf("--mode");
+      if (modeIdx >= 0 && modeIdx + 1 < list.length) {
+        this.setMode(list[modeIdx + 1]);
+      }
+      const link = list.find((arg) => typeof arg === "string" && arg.startsWith("cora://"));
       if (link) this.handleIncomingUrl(link).catch(() => {});
       this.showMainWindow();
     });
@@ -743,6 +772,32 @@ class CoraDesktopApp {
     }
   }
 
+  togglePin(server, accountId) {
+    const pins = this.storage.togglePinned(server, accountId);
+    this.broadcastState();
+    return { ok: true, pinnedAccounts: pins };
+  }
+
+  async refreshAllSpaces() {
+    await Promise.all([...this.spaces.values()].map((entry) => this.#refreshEntry(entry).catch(() => {})));
+  }
+
+  publishBarState(state, { running = true } = {}) {
+    if (process.platform !== "linux" && !BAR_STATE_OVERRIDE) return;
+    if (CUSTOM_DATA_DIR && !BAR_STATE_OVERRIDE) return;
+    try {
+      const snap = buildBarSnapshot({
+        spaces: state?.spaces || [],
+        pinsByServer: this.storage.allPins(),
+        appVersion: APP_VERSION,
+        pid: running ? process.pid : 0,
+        appCommand: resolveAppCommand(),
+        running,
+      });
+      writeBarState(snap, BAR_STATE_OVERRIDE ? { path: BAR_STATE_OVERRIDE } : {});
+    } catch {}
+  }
+
   async refreshSelected() {
     const selected = this.storage.selectedServer();
     const entry = selected ? this.spaces.get(selected) : null;
@@ -858,6 +913,7 @@ class CoraDesktopApp {
         : null;
       return {
         connection: conn,
+        pinnedAccounts: this.storage.pinnedFor(conn.server),
         connected: Boolean(entry?.connected),
         revoked: Boolean(entry?.revoked),
         error: entry?.error || "",
@@ -900,6 +956,7 @@ class CoraDesktopApp {
       const working = state.spaces.reduce((sum, s) => sum + (s.snapshot?.agents?.filter((a) => a.state === "working").length || 0), 0);
       this.tray.setToolTip(working > 0 ? `Cora · ${working} working` : "Cora");
     }
+    this.publishBarState(state, { running: true });
   }
 
   #registerIpc() {
@@ -912,6 +969,7 @@ class CoraDesktopApp {
       this.broadcastState();
       return { ok: true };
     });
+    ipcMain.handle("cora:toggle-pin", (_e, { server, accountId }) => this.togglePin(server, accountId));
     ipcMain.handle("cora:refresh-space", async (_e, server) => {
       const entry = this.spaces.get(server || this.storage.selectedServer());
       if (entry) await this.#refreshEntry(entry);
@@ -1045,6 +1103,7 @@ class CoraDesktopApp {
 
 const instance = new CoraDesktopApp();
 app.whenReady().then(() => instance.start());
+app.on("before-quit", () => { try { instance.publishBarState(instance.buildState(), { running: false }); } catch {} });
 app.on("window-all-closed", () => {
   if (CUSTOM_DATA_DIR || !instance.tray) app.quit();
 });

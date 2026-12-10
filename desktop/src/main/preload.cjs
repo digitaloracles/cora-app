@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("coraDesktop", {
   setMode: (mode) => ipcRenderer.invoke("cora:set-mode", mode),
   selectSpace: (server) => ipcRenderer.invoke("cora:select-space", server),
   refreshSpace: (server) => ipcRenderer.invoke("cora:refresh-space", server),
+  togglePin: (server, accountId) => ipcRenderer.invoke("cora:toggle-pin", { server, accountId }),
   startPairing: (address) => ipcRenderer.invoke("cora:start-pairing", address),
   cancelPairing: () => ipcRenderer.invoke("cora:cancel-pairing"),
   reopenPairing: () => ipcRenderer.invoke("cora:reopen-pairing"),

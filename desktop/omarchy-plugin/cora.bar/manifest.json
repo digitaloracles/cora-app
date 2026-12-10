@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "cora.bar",
+  "name": "Cora",
+  "version": "1.0.0",
+  "author": "Cora",
+  "license": "MIT",
+  "description": "Live Cora subscription quotas, active agents, and quick access to Cora in the Omarchy top bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Cora",
+    "description": "Subscription quotas and active agent count from Cora directly in the Omarchy bar, with a native detail popup.",
+    "category": "AI",
+    "aliases": [
+      "cora",
+      "cora-quotas"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "stackedWindows": true,
+      "maxGroups": 6
+    },
+    "schema": [
+      {
+        "key": "stackedWindows",
+        "type": "boolean",
+        "label": "Stack 5h / 7d windows",
+        "description": "Show two-window subscriptions stacked (5h above 7d), matching macOS Cora.",
+        "defaultValue": true
+      },
+      {
+        "key": "maxGroups",
+        "type": "integer",
+        "label": "Maximum providers in bar",
+        "min": 1,
+        "max": 12,
+        "step": 1,
+        "defaultValue": 6
+      }
+    ]
+  }
+}

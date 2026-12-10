@@ -42,16 +42,17 @@ export class SpaceStorage {
   }
 
   #readMeta() {
-    if (!existsSync(this.metaFile)) return { selected: null, spaces: [], dismissedQuestions: {} };
+    if (!existsSync(this.metaFile)) return { selected: null, spaces: [], dismissedQuestions: {}, pins: {} };
     try {
       const parsed = JSON.parse(readFileSync(this.metaFile, "utf8"));
       return {
         selected: typeof parsed.selected === "string" ? parsed.selected : null,
         spaces: Array.isArray(parsed.spaces) ? parsed.spaces : [],
         dismissedQuestions: parsed.dismissedQuestions && typeof parsed.dismissedQuestions === "object" ? parsed.dismissedQuestions : {},
+        pins: parsed.pins && typeof parsed.pins === "object" ? parsed.pins : {},
       };
     } catch {
-      return { selected: null, spaces: [], dismissedQuestions: {} };
+      return { selected: null, spaces: [], dismissedQuestions: {}, pins: {} };
     }
   }
 
@@ -144,6 +145,7 @@ export class SpaceStorage {
   removeConnection(server) {
     const meta = this.#readMeta();
     meta.spaces = meta.spaces.filter((s) => s.server !== server);
+    delete meta.pins[server];
     if (meta.selected === server) meta.selected = meta.spaces[0]?.server || null;
     this.#writeMeta(meta);
     const secrets = this.#readSecrets();
@@ -161,5 +163,36 @@ export class SpaceStorage {
     current.add(choiceId);
     meta.dismissedQuestions[server] = [...current];
     this.#writeMeta(meta);
+  }
+
+  pinnedFor(server) {
+    const raw = this.#readMeta().pins[server];
+    return Array.isArray(raw) ? raw.filter((id) => typeof id === "string" && id.length > 0) : [];
+  }
+
+  allPins() {
+    const pins = this.#readMeta().pins;
+    const out = {};
+    for (const [server, ids] of Object.entries(pins || {})) {
+      if (Array.isArray(ids)) out[server] = ids.filter((id) => typeof id === "string" && id.length > 0);
+    }
+    return out;
+  }
+
+  setPinned(server, accountIds) {
+    const meta = this.#readMeta();
+    const clean = [...new Set((accountIds || []).filter((id) => typeof id === "string" && id.length > 0))];
+    meta.pins[server] = clean;
+    this.#writeMeta(meta);
+    return clean;
+  }
+
+  togglePinned(server, accountId) {
+    if (!server || !accountId) return this.pinnedFor(server);
+    const current = this.pinnedFor(server);
+    const next = current.includes(accountId)
+      ? current.filter((id) => id !== accountId)
+      : [...current, accountId];
+    return this.setPinned(server, next);
   }
 }

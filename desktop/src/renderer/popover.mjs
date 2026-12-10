@@ -87,9 +87,17 @@ function render() {
       ${accounts.length ? `
         <div class="popover-list">
           <div class="section-label">${esc(tr("quotas"))}</div>
-          ${accounts.map((acc) => `
+          ${accounts.map((acc) => {
+            const isPinned = (space?.pinnedAccounts || []).includes(acc.id);
+            return `
             <div class="card">
-              <div style="display:flex;justify-content:space-between"><strong>${esc(acc.label || acc.provider)}</strong><span class="small muted">${esc(acc.plan)}</span></div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <strong>${esc(acc.label || acc.provider)}</strong>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="small muted">${esc(acc.plan)}</span>
+                  <button type="button" class="pin-btn ${isPinned ? "pinned" : ""}" data-pop-pin="${esc(acc.id)}" aria-pressed="${isPinned ? "true" : "false"}" title="${esc(tr(isPinned ? "unpinTooltip" : "pinTooltip"))}">${esc(tr(isPinned ? "pinnedInBar" : "pinInBar"))}</button>
+                </div>
+              </div>
               ${acc.usage.windows.slice(0, 2).map((w) => `
                 <div style="margin-top:6px">
                   <div class="small" style="display:flex;justify-content:space-between"><span>${esc(w.group || w.kind)}</span><span>${Math.round(w.leftPercent)}%</span></div>
@@ -97,7 +105,8 @@ function render() {
                 </div>
               `).join("")}
             </div>
-          `).join("")}
+          `;
+          }).join("")}
         </div>
       ` : ""}
       ${openPlans.length ? `
@@ -129,6 +138,11 @@ function render() {
     if (state.update?.release?.htmlUrl) window.coraDesktop.openExternal(state.update.release.htmlUrl);
   });
   document.getElementById("pop-later")?.addEventListener("click", () => window.coraDesktop.dismissUpdate());
+  root.querySelectorAll("[data-pop-pin]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (space) window.coraDesktop.togglePin(space.connection.server, btn.dataset.popPin);
+    });
+  });
   root.querySelectorAll("[data-open-live]").forEach((el) => el.addEventListener("click", () => window.coraDesktop.openMainWindow("live")));
   root.querySelectorAll("[data-open-plans]").forEach((el) => el.addEventListener("click", () => window.coraDesktop.openMainWindow("plans")));
   root.querySelectorAll("[data-pop-ans]").forEach((btn) => {

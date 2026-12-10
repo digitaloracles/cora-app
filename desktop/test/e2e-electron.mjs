@@ -16,6 +16,7 @@ const locale = process.env.CORA_LOCALE || "it";
 
 mkdirSync(outDir, { recursive: true });
 const dataDir = mkdtempSync(join(tmpdir(), "cora-desktop-e2e-profile-"));
+const barStateFile = join(dataDir, "bar-state.json");
 const logLines = [];
 const note = (msg) => { const line = `[e2e] ${msg}`; logLines.push(line); console.log(line); };
 
@@ -136,6 +137,7 @@ try {
       CORA_DATA_DIR: dataDir,
       CORA_LOCALE: locale,
       CORA_APP_VERSION: "0.0.1",
+      CORA_BAR_STATE_PATH: barStateFile,
     },
     timeout: 45000,
   });
@@ -253,6 +255,28 @@ try {
   await mainWin.waitForSelector('[data-agent]', { timeout: 15000 });
   const liveText = await mainWin.textContent("#main-pane");
   assert.ok(liveText.includes("Buzz"), "Buzz appears in Live view");
+
+  // Verify Omarchy bar-state.json bridge published Alice's real Claude Max quotas without secrets, and pin toggle updates it
+  await mainWin.waitForSelector(".pin-btn", { timeout: 10000 });
+  assert.equal(existsSync(barStateFile), true, "bar-state.json must be written for Omarchy bar widget");
+  const barBeforeRaw = readFileSync(barStateFile, "utf8");
+  assert.ok(!barBeforeRaw.includes("cora_app_"), "bar-state.json must never contain device tokens");
+  assert.ok(!barBeforeRaw.includes("cora_session"), "bar-state.json must never contain session cookies");
+  const barBefore = JSON.parse(barBeforeRaw);
+  assert.equal(barBefore.running, true);
+  assert.equal(barBefore.barGroups.length, 1);
+  assert.equal(barBefore.barGroups[0].provider, "claude");
+  assert.equal(barBefore.barGroups[0].items[0].lines.length, 2);
+  assert.equal(barBefore.spaces[0].hasExplicitPins, false);
+  await mainWin.click(".pin-btn");
+  await mainWin.waitForSelector(".pin-btn.pinned", { timeout: 5000 });
+  const barAfterPin = JSON.parse(readFileSync(barStateFile, "utf8"));
+  assert.equal(barAfterPin.spaces[0].hasExplicitPins, true, "pinning quota updates bar-state.json immediately");
+  assert.equal(barAfterPin.spaces[0].quotas[0].pinned, true);
+  // Unpin back to show-all default
+  await mainWin.click(".pin-btn.pinned");
+  await mainWin.waitForFunction(() => document.querySelectorAll(".pin-btn.pinned").length === 0, { timeout: 5000 });
+  note("Omarchy bar-state.json live snapshot and quota pin toggle verified");
   assert.ok(liveText.includes("Ada"), "Ada appears in Live view");
   assert.ok(!liveText.includes("BobPrivate"), "Bob's private agent never appears");
   const connJson = readFileSync(join(dataDir, "cora-state", "connections.json"), "utf8");
