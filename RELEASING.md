@@ -21,9 +21,9 @@ How the macOS and iOS apps are versioned, released and updated. This is the sing
 5. **App Store**: a TestFlight build is submitted for review only with the owner's explicit approval, and released once approved.
 6. **Done** only after the distributed build is verified: the release's `Cora.zip` installs over the previous version through the in-app update, and the iOS build is processed in TestFlight and installed from TestFlight on a real device, with sign-in, session restoration and notifications working.
 
-## The server inside the macOS app
+## The server inside the desktop apps
 
-Spaces created by the macOS app run the Cora server bundled in the app, and update together with it. A tagged app release bundles a **tagged server release**: run the tag's build with `cora_ref` (or the `CORA_REF` variable) set to that server tag. CI falls back to `main` when neither is set, which is acceptable for development builds only.
+Spaces created by the macOS, Linux, and Windows apps run the Cora server bundled in the app, and update together with it. A tagged app release bundles the exact **tagged server release** pinned in `CORA_SERVER` (resolved and validated against `digitaloracles/cora` tags by `scripts/server-ref.sh` across `ci.yml`, `linux.yml`, `windows.yml`, `android.yml`, and `ios.yml`). Update `CORA_SERVER` in the release pull request before tagging.
 
 ## Updates on the device
 

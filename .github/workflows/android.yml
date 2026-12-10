@@ -8,18 +8,22 @@ on:
       - "android/**"
       - "scripts/android-e2e-real-server.mjs"
       - "Tests/CoraKitTests/Fixtures/**"
+      - "CORA_SERVER"
+      - "scripts/server-ref.sh"
       - ".github/workflows/android.yml"
   pull_request:
     paths:
       - "android/**"
       - "scripts/android-e2e-real-server.mjs"
       - "Tests/CoraKitTests/Fixtures/**"
+      - "CORA_SERVER"
+      - "scripts/server-ref.sh"
       - ".github/workflows/android.yml"
   workflow_dispatch:
     inputs:
       cora_ref:
-        description: digitaloracles/cora ref for real-server Android E2E
-        default: main
+        description: digitaloracles/cora ref for real-server Android E2E (defaults to CORA_SERVER, else CORA_REF variable, else main; a v* tag takes CORA_SERVER)
+        required: false
 
 jobs:
   android:
@@ -27,14 +31,22 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
-    env:
-      CORA_REF: ${{ github.event.inputs.cora_ref || vars.CORA_REF || 'main' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve Cora server ref
+        id: cora-ref
+        env:
+          INPUT: ${{ github.event.inputs.cora_ref }}
+          VARIABLE: ${{ vars.CORA_REF }}
+        run: |
+          REF="$(scripts/server-ref.sh "$GITHUB_REF" "$INPUT" "$VARIABLE")"
+          echo "digitaloracles/cora $REF"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "CORA_REF=$REF" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           repository: digitaloracles/cora
-          ref: ${{ env.CORA_REF }}
+          ref: ${{ steps.cora-ref.outputs.ref }}
           path: cora
       - uses: actions/setup-java@v4
         with:

@@ -17,6 +17,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = join(__dirname, "..", "..");
 const RENDERER_DIR = join(__dirname, "..", "renderer");
 const ICON_PATH = join(ROOT_DIR, "assets", "icon.png");
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const PRELOAD_PATH = join(__dirname, "preload.cjs");
 const PKG = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8"));
 
@@ -211,6 +212,7 @@ class CoraDesktopApp {
     this.mainWindow = null;
     this.popoverWindow = null;
     this.tray = null;
+    this.updateTimer = null;
     this.omarchyBarActive = false;
     this.rendererBounds = null;
     this.mode = START_MODE || "panel";
@@ -270,12 +272,20 @@ class CoraDesktopApp {
     this.layoutViews();
     this.broadcastState();
 
-    // Upgrade older local spaces automatically on startup if present
+    // Upgrade older local spaces and sync a running local server with the bundled version on startup
     if (this.localSpace.exists()) {
-      this.localSpace.completeOlderSpace({ startBrain: false }).catch(() => {});
+      this.localSpace.completeOlderSpace({ startBrain: false })
+        .then(() => this.refreshLocalStatus())
+        .catch(() => {});
     }
     this.refreshLocalStatus().catch(() => {});
     this.checkForUpdates().catch(() => {});
+    if (!CUSTOM_DATA_DIR) {
+      this.updateTimer = setInterval(() => {
+        this.checkForUpdates().catch(() => {});
+      }, UPDATE_CHECK_INTERVAL_MS);
+      this.updateTimer.unref?.();
+    }
     if (process.platform === "linux" && !CUSTOM_DATA_DIR) {
       const pluginSrc = resolveBundledOmarchyPluginDir({ rootDir: ROOT_DIR, resourcesPath: process.resourcesPath });
       syncOmarchyPlugin({ stateDir: join(app.getPath("userData"), "cora-state"), sourceDir: pluginSrc, appVersion: APP_VERSION }).catch(() => {});
@@ -552,7 +562,7 @@ class CoraDesktopApp {
     const splitX = showBrowser ? Math.round(width * 0.54) : width;
 
     // Detach all panel views except the selected one in panel mode
-    const shouldShowPanel = this.mode === "panel" && Boolean(selected) && this.spaces.has(selected) && !this.unrequestedLink;
+    const shouldShowPanel = this.mode === "panel" && Boolean(selected) && this.spaces.has(selected) && !this.spaces.get(selected)?.revoked && !this.unrequestedLink;
     for (const [server, view] of this.panelViews.entries()) {
       const want = shouldShowPanel && server === selected;
       if (want) {
@@ -650,6 +660,7 @@ class CoraDesktopApp {
         entry.revoked = true;
         entry.connected = false;
         entry.abortStream?.();
+        this.layoutViews();
       }
       entry.error = error.message || String(error);
       this.broadcastState();
@@ -667,6 +678,15 @@ class CoraDesktopApp {
         this.broadcastState();
       },
       onEvent: (ev) => {
+        if (ev.type === "access-revoked") {
+          entry.revoked = true;
+          entry.connected = false;
+          entry.error = "Accesso dell'app non valido o revocato.";
+          entry.abortStream?.();
+          this.layoutViews();
+          this.broadcastState();
+          return;
+        }
         if (ev.type === "page-command" && ev.payload) {
           this.pageBridge.receive(ev.payload, entry.client);
           return;
@@ -701,6 +721,7 @@ class CoraDesktopApp {
         if (error?.unauthorized) {
           entry.revoked = true;
           entry.error = error.message;
+          this.layoutViews();
           this.broadcastState();
           return;
         }
@@ -1139,7 +1160,13 @@ class CoraDesktopApp {
 
 const instance = new CoraDesktopApp();
 app.whenReady().then(() => instance.start());
-app.on("before-quit", () => { try { instance.publishBarState(instance.buildState(), { running: false }); } catch {} });
+app.on("before-quit", () => {
+  if (instance.updateTimer) {
+    clearInterval(instance.updateTimer);
+    instance.updateTimer = null;
+  }
+  try { instance.publishBarState(instance.buildState(), { running: false }); } catch {}
+});
 app.on("window-all-closed", () => {
   if (CUSTOM_DATA_DIR || (!instance.tray && !instance.omarchyBarActive)) app.quit();
 });

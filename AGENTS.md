@@ -17,8 +17,8 @@ Native macOS app (Swift 6 toolchain, Swift 5 language mode, AppKit + SwiftUI, Sw
 - Test: `swift test`.
 - Build the bundle: `scripts/build-app.sh` (`--install` copies to `~/Applications` and registers `cora://`). With `CORA_SERVER_SRC=<cora checkout>` it also bundles universal Node, npm, the server (with the other architecture's native modules) and its `box/`, and pinned Colima, Lima and Docker client binaries checked against their SHA-256 and merged with `lipo`.
 - Previews: `build/Cora.app/Contents/MacOS/Cora --render-preview <dir>`; with real data: `--render-live <dir>` after `--connect`.
-- End-to-end: `node scripts/e2e.mjs build/Cora.app <cora checkout> <out dir>` (needs `npm ci` in the checkout). CI runs it on `macos-15` against `CORA_REF`.
-- CI (`.github/workflows/ci.yml`), outside pull requests: `build` signs, notarizes and packages; `box` builds `cora-box` from `CORA_REF`'s `box/` on native Linux runners (`ubuntu-24.04` for x86_64, `ubuntu-24.04-arm` for arm64) and uploads `cora-box-<arch>.tar.gz` to the public pre-release `cora-box-<hash>`, skipped when already there; `video` runs `e2e-video.yml` on `macos-15-intel`, because GitHub's Apple silicon runners cannot start a VM inside. A `v*` tag publishes `Cora.dmg` and `Cora.zip`.
+- End-to-end: `node scripts/e2e.mjs build/Cora.app <cora checkout> <out dir>` (needs `npm ci` in the checkout). CI resolves the server ref via `scripts/server-ref.sh`: a `v*` tag bundles the exact server tag pinned in `CORA_SERVER`, while branch/PR/manual runs use `cora_ref` input, else `CORA_SERVER`, else the `CORA_REF` variable, else `main`.
+- CI (`.github/workflows/ci.yml`), outside pull requests: `build` signs, notarizes and packages; `box` builds `cora-box` from that server ref's `box/` on native Linux runners (`ubuntu-24.04` for x86_64, `ubuntu-24.04-arm` for arm64) and uploads `cora-box-<arch>.tar.gz` to the public pre-release `cora-box-<hash>`, skipped when already there; `video` runs `e2e-video.yml` on `macos-15-intel`, because GitHub's Apple silicon runners cannot start a VM inside. A `v*` tag publishes `Cora.dmg` and `Cora.zip`.
 
 ## Rules
 

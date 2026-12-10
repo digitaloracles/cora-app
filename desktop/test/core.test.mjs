@@ -12,7 +12,7 @@ import { SpaceStorage } from "../src/core/storage.mjs";
 import http from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { compareVersions, decodeRelease, detectLinuxInstallKind, downloadAndVerifyUpdate, installVerifiedUpdate, parseSha256Sums, parseVersion, selectChecksumsAsset, selectPlatformAsset, verifySha256 } from "../src/core/updates.mjs";
-import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, brainRunArgs, brainURL, checkSystemdUnitStatus, downloadVerifiedWslRootfs, ensureSpaceEnv, formatEnvFile, inspectDockerResources, parseBrainAccess, parseEnvFile, resolveBundledServerDir, systemdUnit, windowsPathToWslPath, wslBootstrapScript } from "../src/core/local-space.mjs";
+import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, SYSTEMD_SERVICE, brainRunArgs, brainURL, checkSystemdUnitStatus, downloadVerifiedWslRootfs, ensureSpaceEnv, formatEnvFile, inspectDockerResources, isEphemeralAppImageServerDir, parseBrainAccess, parseEnvFile, readBundledServerInfo, resolveBundledServerDir, systemdUnit, windowsPathToWslPath, wslBootstrapScript } from "../src/core/local-space.mjs";
 import { normalizeBrowserAddress, plainJson, sanitizeAgentColor } from "../src/main/page-bridge.mjs";
 import { describeLocalSpaceView } from "../src/core/local-space-view.mjs";
 import { t } from "../src/core/i18n.mjs";
@@ -796,5 +796,128 @@ test("syncOmarchyPlugin installs bundled cora.bar in tray drawer by default and 
     ]);
   } finally {
     rmSync(fbDir, { recursive: true, force: true });
+  }
+});
+
+
+test("Linux local space auto-restarts running server when bundled version upgrades and stays idempotent once aligned", async () => {
+  const work = mkdtempSync(join(tmpdir(), "cora-local-upgrade-"));
+  try {
+    const localRoot = join(work, "local");
+    const xdgConfig = join(work, "xdg-config");
+    const bundledServer = join(work, "opt-cora", "resources", "server");
+    mkdirSync(join(bundledServer, "src"), { recursive: true });
+    writeFileSync(join(bundledServer, "src", "main.js"), "// cora 0.21.3\n");
+    writeFileSync(join(bundledServer, "package.json"), JSON.stringify({ name: "cora", version: "0.21.3" }));
+    writeFileSync(join(bundledServer, ".cora-bundled-version.json"), JSON.stringify({ commit: "ae25131" }));
+
+    const unitDir = join(xdgConfig, "systemd", "user");
+    mkdirSync(unitDir, { recursive: true });
+    const unitFile = join(unitDir, SYSTEMD_SERVICE);
+    writeFileSync(unitFile, "[Service]\nExecStart=/usr/bin/node /old/cora/src/main.js\n", "utf8");
+
+    let runningVersion = "0.17.0";
+    let runningCommit = "1111111";
+    const calls = [];
+    const fakeExec = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (cmd === "systemctl" && args[1] === "is-active") return { stdout: "active\n", stderr: "" };
+      if (cmd === "systemctl" && args[1] === "is-enabled") return { stdout: "enabled\n", stderr: "" };
+      if (cmd === "systemctl" && args[1] === "restart") {
+        runningVersion = "0.21.3";
+        runningCommit = "ae25131";
+        return { stdout: "", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    };
+    const fakeFetch = async (url) => {
+      assert.ok(String(url).endsWith("/healthz"));
+      return {
+        ok: true,
+        headers: new Headers({
+          "x-cora-release-version": runningVersion,
+          "x-cora-release-commit": runningCommit,
+        }),
+        text: async () => "ok",
+      };
+    };
+
+    const mgr = new LocalSpaceManager({
+      root: localRoot,
+      platform: "linux",
+      serverSrc: bundledServer,
+      nodeBin: "/usr/bin/node",
+      exec: fakeExec,
+      fetchImpl: fakeFetch,
+      env: { XDG_CONFIG_HOME: xdgConfig, USER: "tester" },
+    });
+    const initial = ensureSpaceEnv({}, { homeDir: mgr.homeDir, port: 4370, brainPort: 5442 }).env;
+    mgr.writeEnv(initial);
+
+    // 1. Version mismatch (0.17.0 running vs 0.21.3 bundled) triggers unit rewrite + systemd restart
+    const res1 = await mgr.completeOlderSpace({ startBrain: false });
+    assert.equal(res1.restarted, true);
+    assert.equal(res1.restartVia, "systemd");
+    assert.equal(res1.previousVersion, "0.17.0");
+    assert.equal(res1.serverVersion, "0.21.3");
+    assert.equal(res1.added.length, 0);
+    assert.equal(mgr.readEnv().CORA_ADMIN_PASSWORD, initial.CORA_ADMIN_PASSWORD);
+    assert.ok(readFileSync(unitFile, "utf8").includes(join(bundledServer, "src", "main.js")));
+    assert.ok(calls.some((c) => c[0] === "systemctl" && c[2] === "daemon-reload"));
+    assert.ok(calls.some((c) => c[0] === "systemctl" && c[2] === "restart" && c[3] === SYSTEMD_SERVICE));
+
+    // 2. Second launch with matching 0.21.3 + aligned unit is a no-op
+    calls.length = 0;
+    const res2 = await mgr.completeOlderSpace({ startBrain: false });
+    assert.equal(res2.restarted, false);
+    assert.equal(res2.serverVersion, "0.21.3");
+    assert.equal(calls.some((c) => c[0] === "systemctl" && c[2] === "restart"), false);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("AppImage ephemeral mount syncs bundled Cora server into persistent local root and updates on version change", () => {
+  const work = mkdtempSync(join(tmpdir(), "cora-appimage-sync-"));
+  try {
+    const localRoot = join(work, "local");
+    const appDir = join(work, "mount-appdir");
+    const ephemeralServer = join(appDir, "resources", "server");
+    mkdirSync(join(ephemeralServer, "src"), { recursive: true });
+    writeFileSync(join(ephemeralServer, "src", "main.js"), "// v0.17.0\n");
+    writeFileSync(join(ephemeralServer, "package.json"), JSON.stringify({ name: "cora", version: "0.17.0" }));
+    writeFileSync(join(ephemeralServer, ".cora-bundled-version.json"), JSON.stringify({ commit: "1111111" }));
+
+    assert.equal(isEphemeralAppImageServerDir("/tmp/.mount_Cora123/resources/server", {}), true);
+    assert.equal(isEphemeralAppImageServerDir(ephemeralServer, { APPIMAGE: "/home/u/Cora.AppImage", APPDIR: appDir }), true);
+    assert.equal(isEphemeralAppImageServerDir("/opt/Cora/resources/server", {}), false);
+
+    const mgr = new LocalSpaceManager({
+      root: localRoot,
+      platform: "linux",
+      serverSrc: ephemeralServer,
+      env: { APPIMAGE: "/home/u/Cora.AppImage", APPDIR: appDir },
+    });
+
+    const s1 = mgr.preparePersistentServerDir(ephemeralServer);
+    assert.equal(s1.synced, true);
+    assert.equal(s1.dir, join(localRoot, "server"));
+    assert.equal(readBundledServerInfo(s1.dir).version, "0.17.0");
+
+    // Re-running with same version skips re-copy
+    const s2 = mgr.preparePersistentServerDir(ephemeralServer);
+    assert.equal(s2.synced, false);
+    assert.equal(s2.dir, join(localRoot, "server"));
+
+    // Updating bundled server to 0.21.3 syncs the new version cleanly
+    writeFileSync(join(ephemeralServer, "src", "main.js"), "// v0.21.3\n");
+    writeFileSync(join(ephemeralServer, "package.json"), JSON.stringify({ name: "cora", version: "0.21.3" }));
+    writeFileSync(join(ephemeralServer, ".cora-bundled-version.json"), JSON.stringify({ commit: "ae25131" }));
+    const s3 = mgr.preparePersistentServerDir(ephemeralServer);
+    assert.equal(s3.synced, true);
+    assert.equal(readBundledServerInfo(s3.dir).version, "0.21.3");
+    assert.ok(readFileSync(join(s3.dir, "src", "main.js"), "utf8").includes("0.21.3"));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 });
