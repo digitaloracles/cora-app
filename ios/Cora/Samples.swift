@@ -4,6 +4,8 @@ import Foundation
 /// Sample data for the simulator screenshots (`CORA_DEMO=1`), the same as the Mac app's.
 enum Samples {
     static let now = Date()
+    private static let italian = ProcessInfo.processInfo.environment["CORA_DEMO_LOCALE"] == "it"
+    private static func l(_ en: String, _ it: String) -> String { italian ? it : en }
 
     static func days(_ base: Int) -> [DayTokens] {
         (0..<30).map { index in
@@ -39,43 +41,61 @@ enum Samples {
         return UsageHistory(today: today, usage: rows)
     }()
 
-    static let thinking = Step(kind: .thinking, at: now.addingTimeInterval(-40), text: "Revenue is up in two regions out of three: I lead the summary with that and keep the details for page 4.")
+    static let thinking = Step(kind: .thinking, at: now.addingTimeInterval(-40),
+                               text: l("Revenue is up in two regions out of three: I lead the summary with that and keep the details for page 4.",
+                                       "I ricavi crescono in due regioni su tre: apro il riepilogo con questo dato e lascio i dettagli a pagina 4."))
 
     static let steps: [String: [Step]] = ["tr_buzz": [
-        Step(kind: .note, at: now.addingTimeInterval(-180), text: "Goal: the quarterly report is drafted and checked"),
-        Step(kind: .thinking, at: now.addingTimeInterval(-150), text: "The sales sheet has the three months already: I group them by region before drawing the charts."),
+        Step(kind: .note, at: now.addingTimeInterval(-180), text: l("Goal: the quarterly report is drafted and checked", "Obiettivo: bozza del report trimestrale verificata")),
+        Step(kind: .thinking, at: now.addingTimeInterval(-150), text: l("The sales sheet has the three months already: I group them by region before drawing the charts.", "Il foglio vendite ha già i tre mesi: li raggruppo per area prima di preparare i grafici.")),
         Step(kind: .tool, at: now.addingTimeInterval(-120), name: "shell", args: "{command: \"python3 build_report.py --quarter Q3\"}", result: "report.pdf: 12 pages\ncharts: 6\nchecks: all passed"),
-        Step(kind: .text, at: now.addingTimeInterval(-60), text: "Figures are in. Now the summary for the team."),
+        Step(kind: .text, at: now.addingTimeInterval(-60), text: l("Figures are in. Now the summary for the team.", "Dati verificati. Ora preparo la sintesi per il team.")),
         thinking,
     ]]
 
     static func items(_ texts: [String]) -> [Plan.Item] { texts.enumerated().map { Plan.Item(id: "item_\($0.offset)", text: $0.element) } }
 
-    static let planItems = items(["Collect the sales figures", "Check them against the invoices", "Draw the charts", "Write the summary", "Share the report with the team"])
+    static let planItems = items([
+        l("Collect the sales figures", "Raccogli i dati di vendita"),
+        l("Check them against the invoices", "Verifica i totali con le fatture"),
+        l("Draw the charts", "Prepara i grafici"),
+        l("Write the summary", "Scrivi il riepilogo"),
+        l("Share the report with the team", "Condividi il report con il team"),
+    ])
 
     static let plans: PlanBoard = {
-        let buzz = Plan(id: "plan_buzz", agentId: "ag_buzz", agentName: "Buzz", color: "#f2a93b", channelId: "1000000000000000001", threadName: "Quarterly report", link: "https://discord.com/channels/1/2",
-                        name: "Q3 report for the team", status: .active, items: planItems, done: 3, updatedAt: now.addingTimeInterval(-240),
+        let buzz = Plan(id: "plan_buzz", agentId: "ag_buzz", agentName: "Buzz", color: "#f2a93b", channelId: "1000000000000000001",
+                        threadName: l("Quarterly report", "Report trimestrale"), link: "https://discord.com/channels/1/2",
+                        name: l("Q3 report for the team", "Report Q3 per il team"), status: .active, items: planItems, done: 3, updatedAt: now.addingTimeInterval(-240),
                         tasks: [Plan.Reasoned(id: planItems[0].id, text: planItems[0].text, count: 38), Plan.Reasoned(id: planItems[1].id, text: planItems[1].text, count: 12), Plan.Reasoned(id: planItems[2].id, text: planItems[2].text, count: 5), Plan.Reasoned(id: planItems[3].id, text: planItems[3].text, count: 3)])
-        let ada = Plan(id: "plan_ada", agentId: "ag_ada", agentName: "Ada", color: "#4f9cf7", channelId: "1000000000000000002", threadName: "Website launch",
-                       name: "Launch the new website", status: .blocked, items: items(["Check every page on mobile", "Fix the broken links", "Client approves the home page"]), done: 2,
-                       blockedReason: "Waiting for the client to approve the home page", updatedAt: now.addingTimeInterval(-3600 * 2))
+        let ada = Plan(id: "plan_ada", agentId: "ag_ada", agentName: "Ada", color: "#4f9cf7", channelId: "1000000000000000002",
+                       threadName: l("Website launch", "Lancio sito web"),
+                       name: l("Launch the new website", "Pubblica il nuovo sito"), status: .blocked,
+                       items: items([
+                           l("Check every page on mobile", "Verifica tutte le pagine su mobile"),
+                           l("Fix the broken links", "Sistema i link rotti"),
+                           l("Client approves the home page", "Approvazione della home page"),
+                       ]), done: 2,
+                       blockedReason: l("Waiting for the client to approve the home page", "In attesa dell'approvazione finale sulla home page"), updatedAt: now.addingTimeInterval(-3600 * 2))
         let history = [
-            Plan(id: "plan_h1", agentId: "ag_nico", agentName: "Nico", color: "#e05aa5", channelId: "1571", threadName: "Newsletter", name: "Send the November newsletter", status: .completed,
-                 items: items(["Write the draft", "Proofread it", "Schedule the send"]), done: 3, updatedAt: now.addingTimeInterval(-86400)),
-            Plan(id: "plan_h2", agentId: "ag_buzz", agentName: "Buzz", color: "#f2a93b", channelId: "1572", threadName: "Supplier invoices", name: "Reconcile October invoices", status: .completed,
-                 items: items(["Download the invoices", "Match them to payments", "Flag the differences"]), done: 3, updatedAt: now.addingTimeInterval(-86400 * 1.4)),
-            Plan(id: "plan_h3", agentId: "ag_radix", agentName: "Radix", color: "#3fbf8f", channelId: "1573", threadName: "Office move", name: "Book the movers", status: .closed,
-                 items: items(["Get three quotes", "Pick a date", "Confirm the booking"]), done: 1, updatedAt: now.addingTimeInterval(-86400 * 3)),
+            Plan(id: "plan_h1", agentId: "ag_nico", agentName: "Nico", color: "#e05aa5", channelId: "1571",
+                 threadName: "Newsletter", name: l("Send the November newsletter", "Invia la newsletter di novembre"), status: .completed,
+                 items: items([l("Write the draft", "Scrivi la bozza"), l("Proofread it", "Rileggi il testo"), l("Schedule the send", "Programma l'invio")]), done: 3, updatedAt: now.addingTimeInterval(-86400)),
+            Plan(id: "plan_h2", agentId: "ag_buzz", agentName: "Buzz", color: "#f2a93b", channelId: "1572",
+                 threadName: l("Supplier invoices", "Fatture fornitori"), name: l("Reconcile October invoices", "Riconcilia le fatture di ottobre"), status: .completed,
+                 items: items([l("Download the invoices", "Scarica le fatture"), l("Match them to payments", "Abbina ai pagamenti"), l("Flag the differences", "Segnala le differenze")]), done: 3, updatedAt: now.addingTimeInterval(-86400 * 1.4)),
+            Plan(id: "plan_h3", agentId: "ag_radix", agentName: "Radix", color: "#3fbf8f", channelId: "1573",
+                 threadName: l("Office move", "Trasloco ufficio"), name: l("Book the movers", "Prenota il trasloco"), status: .closed,
+                 items: items([l("Get three quotes", "Chiedi tre preventivi"), l("Pick a date", "Scegli la data"), l("Confirm the booking", "Conferma la prenotazione")]), done: 1, updatedAt: now.addingTimeInterval(-86400 * 3)),
         ]
         return PlanBoard(open: [buzz, ada], history: history, next: "older")
     }()
 
     /// The reasoning linked to the summary step of Buzz's plan, opened in the plan screenshot.
     static let planReasoning: [String: [Step]] = ["plan_buzz/item_3": [
-        Step(kind: .thinking, at: now.addingTimeInterval(-300), text: "Revenue is up in two regions out of three: the summary opens with that and leaves the details to the charts."),
+        Step(kind: .thinking, at: now.addingTimeInterval(-300), text: l("Revenue is up in two regions out of three: the summary opens with that and leaves the details to the charts.", "I ricavi salgono in due aree su tre: apro la sintesi da qui e rimando i dettagli ai grafici.")),
         Step(kind: .tool, at: now.addingTimeInterval(-200), name: "shell", args: "{command: \"python3 summary.py --quarter Q3\"}", result: "summary.md: 310 words\nfigures checked: 42 of 42"),
-        Step(kind: .text, at: now.addingTimeInterval(-120), text: "Summary drafted. Next: share the report with the team."),
+        Step(kind: .text, at: now.addingTimeInterval(-120), text: l("Summary drafted. Next: share the report with the team.", "Sintesi pronta. Prossimo passo: condividere il report con il team.")),
     ]]
 
     static let snapshot: Snapshot = {
@@ -98,11 +118,14 @@ enum Samples {
             usage: QuotaUsage(windows: [QuotaWindow(id: "ollama:monthly", kind: .custom, usedPercent: 21, resetsAt: now.addingTimeInterval(25 * 86400), minutes: 43200)]), agentIds: [])
         let deepseek = Account(id: "provider_deepseek", provider: "deepseek", label: "DeepSeek", server: true,
             usage: QuotaUsage(windows: [], balances: [Balance(kind: "total", currency: "USD", amount: "14.90"), Balance(kind: "granted", currency: "USD", amount: "0.00"), Balance(kind: "topped-up", currency: "USD", amount: "14.90")]), agentIds: [])
-        let live = LiveTrace(traceId: "tr_buzz", channelId: "1000000000000000001", threadName: "Quarterly report", link: "https://discord.com/channels/1/2",
-                             startedAt: now.addingTimeInterval(-195), model: "claude/claude-opus-5-5", goal: "The quarterly report is drafted, checked against the invoices and ready to share.", tokensIn: 184_200, tokensOut: 12_900, stepCount: 42, lastStep: thinking)
+        let live = LiveTrace(traceId: "tr_buzz", channelId: "1000000000000000001", threadName: l("Quarterly report", "Report trimestrale"), link: "https://discord.com/channels/1/2",
+                             startedAt: now.addingTimeInterval(-195), model: "claude/claude-opus-5-5",
+                             goal: l("The quarterly report is drafted, checked against the invoices and ready to share.", "Il report trimestrale è verificato con le fatture ed è pronto da condividere."),
+                             tokensIn: 184_200, tokensOut: 12_900, stepCount: 42, lastStep: thinking)
         let threads = [
-            ThreadInfo(id: "1000000000000000001", name: "Quarterly report", status: "active", lastAt: now, reasoning: thinking.text, tokensIn: 184_200, tokensOut: 12_900),
-            ThreadInfo(id: "1000000000000000002", name: "Website launch", listening: false, status: "ended", lastAt: now.addingTimeInterval(-3600 * 3), reasoning: "Every page works on mobile; the home page waits for the client."),
+            ThreadInfo(id: "1000000000000000001", name: l("Quarterly report", "Report trimestrale"), status: "active", lastAt: now, reasoning: thinking.text, tokensIn: 184_200, tokensOut: 12_900),
+            ThreadInfo(id: "1000000000000000002", name: l("Website launch", "Lancio sito web"), listening: false, status: "ended", lastAt: now.addingTimeInterval(-3600 * 3),
+                       reasoning: l("Every page works on mobile; the home page waits for the client.", "Tutte le pagine funzionano su mobile; la home page attende l'ok finale.")),
         ]
         let agents = [
             Agent(id: "ag_buzz", name: "Buzz", color: "#f2a93b", model: "claude/claude-opus-5-5", state: .working, accountIds: ["sub_claude"], usage: usage(52_000), live: [live], threads: threads),
@@ -116,28 +139,39 @@ enum Samples {
 
     /// Agents waiting for an answer, for the Questions screenshots.
     static let requests: [ChoiceRequest] = [
-        ChoiceRequest(id: "ch_0a1b2c3d4e5f", agentId: "ag_buzz", agentName: "Buzz", color: "#f2a93b", channelId: "1000000000000000001", threadName: "Quarterly report",
-                      link: "https://discord.com/channels/1/2", question: "The report is checked against the invoices. Shall I send it to the client now or wait for your review?", choices: ["Send it now", "Wait for my review", "Don't send"], askedAt: now.addingTimeInterval(-240)),
-        ChoiceRequest(id: "ch_6f5e4d3c2b1a", agentId: "ag_ada", agentName: "Ada", color: "#4f9cf7", channelId: "1000000000000000002", threadName: "Website launch",
-                      question: "Every page passed on staging. Publish the site?", choices: ["Yes", "No"], askedAt: now.addingTimeInterval(-1500)),
+        ChoiceRequest(id: "ch_0a1b2c3d4e5f", agentId: "ag_buzz", agentName: "Buzz", color: "#f2a93b", channelId: "1000000000000000001",
+                      threadName: l("Quarterly report", "Report trimestrale"),
+                      link: "https://discord.com/channels/1/2",
+                      question: l("The report is checked against the invoices. Shall I send it to the client now or wait for your review?",
+                                  "Il report è verificato con le fatture. Lo invio subito al cliente o aspetto la tua revisione?"),
+                      choices: [l("Send it now", "Invia ora"), l("Wait for my review", "Aspetta il mio ok"), l("Don't send", "Non inviare")],
+                      askedAt: now.addingTimeInterval(-240)),
+        ChoiceRequest(id: "ch_6f5e4d3c2b1a", agentId: "ag_ada", agentName: "Ada", color: "#4f9cf7", channelId: "1000000000000000002",
+                      threadName: l("Website launch", "Lancio sito web"),
+                      question: l("Every page passed on staging. Publish the site?", "Tutte le pagine passano su staging. Pubblico il sito?"),
+                      choices: [l("Yes", "Sì"), l("No", "No")], askedAt: now.addingTimeInterval(-1500)),
     ]
-
 
     /// A thread's turns for the screenshots: the running one (shown live from the snapshot) and an earlier finished one.
     static func threadDetail(_ id: String) -> ThreadDetail? {
         let iso = ISO8601DateFormatter()
         let at = { (seconds: Double) in iso.string(from: now.addingTimeInterval(seconds)) }
+        let threadName = l("Quarterly report", "Report trimestrale")
+        let goal = l("Collect the sales figures for the Q3 report.", "Raccogli i dati di vendita per il report Q3.")
+        let output = l("The sales figures for July, August and September are in sales-q3.csv.", "I dati di vendita di luglio, agosto e settembre sono in sales-q3.csv.")
+        let thinkingText = l("The CRM export has the three months: I read it and total the figures per region.", "L'export CRM contiene i tre mesi: lo leggo e calcolo i totali per area.")
+        let textDone = l("The Q3 figures are ready.", "I dati Q3 sono pronti.")
         let json = #"""
-        {"thread":{"id":"\#(id)","name":"Quarterly report","link":"https://discord.com/channels/1/2"},
+        {"thread":{"id":"\#(id)","name":"\#(threadName)","link":"https://discord.com/channels/1/2"},
          "traces":[
           {"id":"tr_buzz","agentId":"ag_buzz","agentName":"Buzz","kind":"chat","channelId":"\#(id)","startedAt":"\#(at(-195))","status":"running","steps":[]},
           {"id":"tr_buzz_0","agentId":"ag_buzz","agentName":"Buzz","kind":"chat","channelId":"\#(id)","startedAt":"\#(at(-1500))","endedAt":"\#(at(-1320))","status":"ok",
-           "goal":"Collect the sales figures for the Q3 report.",
-           "output":"The sales figures for July, August and September are in sales-q3.csv.",
+           "goal":"\#(goal)",
+           "output":"\#(output)",
            "steps":[
-            {"type":"thinking","at":"\#(at(-1490))","text":"The CRM export has the three months: I read it and total the figures per region."},
+            {"type":"thinking","at":"\#(at(-1490))","text":"\#(thinkingText)"},
             {"type":"tool","at":"\#(at(-1440))","name":"shell","args":{"command":"python3 export.py --quarter Q3"},"result":"sales-q3.csv: 1,284 rows"},
-            {"type":"text","at":"\#(at(-1330))","text":"The Q3 figures are ready."}]}]}
+            {"type":"text","at":"\#(at(-1330))","text":"\#(textDone)"}]}]}
         """#
         return try? JSONDecoder().decode(ThreadDetail.self, from: Data(json.utf8))
     }

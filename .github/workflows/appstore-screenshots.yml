@@ -1,0 +1,164 @@
+name: App Store Screenshots
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/appstore-screenshots.yml"
+
+jobs:
+  screenshots:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iphone-6.9, ipad-13]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select the newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Build for iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild build -project ios/CoraiOS.xcodeproj -scheme Cora -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO 2>&1 | tail -40
+      - name: Capture App Store screenshots (${{ matrix.device }}, IT and EN)
+        env:
+          TARGET_DEVICE: ${{ matrix.device }}
+        run: |
+          set -euo pipefail
+          APP="build/sim/Build/Products/Debug-iphonesimulator/Cora.app"
+
+          SIM=$(xcrun simctl list devices available -j | python3 -c '
+          import json, os, re, sys
+          target = os.environ["TARGET_DEVICE"]
+          devices = json.load(sys.stdin)["devices"]
+          runtimes = sorted((k for k in devices if "iOS" in k), key=lambda k: [int(x) for x in re.findall(r"\d+", k)], reverse=True)
+          for k in runtimes:
+              for d in devices[k]:
+                  name = d["name"]
+                  if target == "iphone-6.9" and re.match(r"iPhone \d+ Pro Max$", name):
+                      print(d["udid"], name); sys.exit(0)
+                  if target == "ipad-13" and "iPad Pro 13-inch" in name:
+                      print(d["udid"], name); sys.exit(0)
+          sys.exit(f"No simulator found for {target}")
+          ')
+          UDID="${SIM%% *}"
+          echo "Simulator: $SIM"
+
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          if [ "$TARGET_DEVICE" = "iphone-6.9" ]; then
+            perl -e 'alarm 15; exec @ARGV' -- xcrun simctl status_bar "$UDID" override --time 9:41 --batteryLevel 100 --cellularBars 4 || true
+          else
+            perl -e 'alarm 15; exec @ARGV' -- xcrun simctl status_bar "$UDID" override --time 9:41 --batteryLevel 100 || true
+          fi
+          xcrun simctl install "$UDID" "$APP"
+
+          for lang in it en; do
+            locale="${lang}_$([ "$lang" = en ] && echo US || echo IT)"
+            outdir="build/appstore-screenshots/${TARGET_DEVICE}/${lang}"
+            mkdir -p "$outdir"
+
+            shot() {
+              local name="$1"; shift
+              echo "Capturing ${TARGET_DEVICE}/${lang}/${name}.png ..."
+              xcrun simctl terminate "$UDID" space.usecora.ios 2>/dev/null || true
+              sleep 1
+              env SIMCTL_CHILD_CORA_DEMO=1 SIMCTL_CHILD_CORA_DEMO_LOCALE="$lang" "$@" \
+                xcrun simctl launch "$UDID" space.usecora.ios \
+                -AppleLanguages "($lang)" -AppleLocale "$locale"
+              sleep 6
+              local attempt=0
+              while [ "$attempt" -lt 8 ]; do
+                xcrun simctl io "$UDID" screenshot "$outdir/$name.png" >/dev/null
+                local bytes
+                bytes=$(stat -f%z "$outdir/$name.png")
+                if [ "$bytes" -gt 120000 ]; then
+                  # Wait for NavigationStack push/fade transition to settle, then retake clean frame
+                  sleep 2
+                  xcrun simctl io "$UDID" screenshot "$outdir/$name.png" >/dev/null
+                  bytes=$(stat -f%z "$outdir/$name.png")
+                  echo "  captured $name.png (${bytes} bytes) on attempt $((attempt + 1))"
+                  return 0
+                fi
+                attempt=$((attempt + 1))
+                echo "  retry $attempt for $name.png (blank/launch frame: ${bytes} bytes)..."
+                sleep 3
+              done
+              echo "ERROR: $name.png remained blank after retries" >&2
+              return 1
+            }
+
+            shot 01-agents SIMCTL_CHILD_CORA_DEMO_TAB=agents SIMCTL_CHILD_CORA_DEMO_QUESTIONS=1
+            shot 02-agent-detail SIMCTL_CHILD_CORA_DEMO_TAB=agents SIMCTL_CHILD_CORA_DEMO_AGENT=ag_buzz
+            shot 03-plans SIMCTL_CHILD_CORA_DEMO_TAB=plans
+            shot 04-plan-detail SIMCTL_CHILD_CORA_DEMO_TAB=plans SIMCTL_CHILD_CORA_DEMO_PLAN=plan_buzz SIMCTL_CHILD_CORA_DEMO_PLAN_ITEM=plan_buzz/item_3
+            shot 05-subscriptions SIMCTL_CHILD_CORA_DEMO_TAB=subscriptions
+            shot 06-threads SIMCTL_CHILD_CORA_DEMO_TAB=threads
+          done
+
+      - name: Strip alpha channel and verify App Store dimensions
+        env:
+          TARGET_DEVICE: ${{ matrix.device }}
+        run: |
+          swift - << 'SWIFT'
+          import AppKit
+          import Foundation
+          import ImageIO
+
+          let device = ProcessInfo.processInfo.environment["TARGET_DEVICE"]!
+          let root = URL(fileURLWithPath: "build/appstore-screenshots")
+          let fm = FileManager.default
+          let allowed: Set<String> = device == "iphone-6.9"
+              ? ["1320x2868", "1290x2796"]
+              : ["2064x2752", "2048x2732"]
+          var count = 0
+          for lang in ["it", "en"] {
+              let dir = root.appendingPathComponent(device).appendingPathComponent(lang)
+              let files = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+                  .filter { $0.pathExtension == "png" }
+                  .sorted { $0.lastPathComponent < $1.lastPathComponent }
+              precondition(files.count == 6, "Expected 6 screenshots in \(dir.path), got \(files.count)")
+              for file in files {
+                  guard let src = CGImageSourceCreateWithURL(file as CFURL, nil),
+                        let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+                      fatalError("Could not read image \(file.path)")
+                  }
+                  let w = img.width, h = img.height
+                  let dim = "\(w)x\(h)"
+                  precondition(allowed.contains(dim), "\(file.path) has invalid App Store dimension \(dim); allowed \(allowed)")
+                  let colorSpace = CGColorSpaceCreateDeviceRGB()
+                  guard let ctx = CGContext(
+                      data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                  ) else { fatalError("CGContext failed") }
+                  ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+                  guard let opaque = ctx.makeImage(),
+                        let dest = CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil) else {
+                      fatalError("Could not write opaque PNG \(file.path)")
+                  }
+                  CGImageDestinationAddImage(dest, opaque, nil)
+                  precondition(CGImageDestinationFinalize(dest), "Finalize failed for \(file.path)")
+                  let attrs = try fm.attributesOfItem(atPath: file.path)
+                  let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+                  precondition(size > 110_000, "\(file.path) looks blank (\(size) bytes)")
+                  print("OK \(device)/\(lang)/\(file.lastPathComponent): \(dim) opaque RGB (\(size) bytes)")
+                  count += 1
+              }
+          }
+          print("Verified \(count) App Store screenshots for \(device).")
+          SWIFT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appstore-screenshots-${{ matrix.device }}
+          path: build/appstore-screenshots/${{ matrix.device }}
+          if-no-files-found: error
