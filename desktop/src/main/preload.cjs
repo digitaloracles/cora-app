@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("coraDesktop", {
   selectSpace: (server) => ipcRenderer.invoke("cora:select-space", server),
   refreshSpace: (server) => ipcRenderer.invoke("cora:refresh-space", server),
   startPairing: (address) => ipcRenderer.invoke("cora:start-pairing", address),
+  cancelPairing: () => ipcRenderer.invoke("cora:cancel-pairing"),
+  reopenPairing: () => ipcRenderer.invoke("cora:reopen-pairing"),
   handleConnectLink: (link) => ipcRenderer.invoke("cora:connect-link", link),
   confirmUnrequested: (accept) => ipcRenderer.invoke("cora:confirm-unrequested", accept),
   disconnectSpace: (server) => ipcRenderer.invoke("cora:disconnect-space", server),

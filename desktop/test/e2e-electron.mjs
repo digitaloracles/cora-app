@@ -169,14 +169,84 @@ try {
   assert.match(chipText, /9\.9\.9/, `update chip shows v9.9.9: ${chipText}`);
   note(`Update chip verified: ${chipText}`);
 
-  // 3. Pair via real cora://connect link (unsolicited -> must ask confirmation!)
-  const pairing = await f.request(f.alice, "/api/app/pairings", { method: "POST", body: {} });
-  assert.equal(pairing.status, 201);
-  await mainWin.fill("#connect-link", pairing.data.link);
+  // 3a. Verify manual cora:// input is collapsed by default and unsolicited link still asks confirmation
+  assert.equal(await mainWin.locator("#manual-link-details[open]").count(), 0, "manual cora:// fallback must be collapsed by default");
+  const unsolicited = await f.request(f.alice, "/api/app/pairings", { method: "POST", body: {} });
+  assert.equal(unsolicited.status, 201);
+  await mainWin.click("#manual-link-details summary");
+  await mainWin.waitForSelector("#connect-link", { state: "visible", timeout: 5000 });
+  await mainWin.fill("#connect-link", unsolicited.data.link);
   await mainWin.click('#direct-link-form button[type="submit"]');
   await mainWin.waitForSelector("#unreq-accept", { timeout: 10000 });
   note("Unsolicited cora://connect confirmation dialog appeared");
-  await mainWin.click("#unreq-accept");
+  await mainWin.click("#unreq-cancel");
+  await mainWin.waitForSelector("#unreq-accept", { state: "detached", timeout: 5000 });
+
+  // 3b. Primary connect flow: space address -> waiting state -> panel_challenge (snake_case) -> single-login cookie handoff
+  await mainWin.fill("#space-addr", f.base);
+  await mainWin.click("#pair-submit");
+  await mainWin.waitForSelector("#pairing-waiting", { timeout: 10000 });
+  await mainWin.screenshot({ path: join(outDir, "00-connect-waiting.png") });
+  const waitingState = await mainWin.evaluate(() => window.coraDesktop.getState());
+  const authUrl = waitingState.pairing?.url || "";
+  assert.ok(authUrl.includes("#/app?"), `expected #/app authorize URL, got ${authUrl}`);
+  const hashParams = new URLSearchParams(authUrl.split("?")[1] || "");
+  const pairState = hashParams.get("state") || "";
+  const pairChallenge = hashParams.get("panel_challenge") || "";
+  assert.ok(pairState.length >= 16, "authorize URL includes state");
+  assert.equal(pairChallenge.length, 43, "authorize URL includes snake_case panel_challenge matching web/app.js");
+  assert.equal(hashParams.get("panelChallenge"), null, "authorize URL must not use camelCase panelChallenge");
+
+  // Simulate Cora web/app.js POST /api/app/pairings with { state, panelChallenge }
+  const pairing = await f.request(f.alice, "/api/app/pairings", {
+    method: "POST",
+    body: { state: pairState, panelChallenge: pairChallenge },
+  });
+  assert.equal(pairing.status, 201);
+  const pairResult = await mainWin.evaluate((link) => window.coraDesktop.handleConnectLink(link), pairing.data.link);
+  assert.equal(pairResult.ok, true, `requested pairing failed: ${JSON.stringify(pairResult)}`);
+  assert.equal(pairResult.hasSessionCookie, true, "pairing must hand off panel session cookie so no second login is required");
+  assert.equal(await mainWin.locator("#unreq-accept").count(), 0, "requested pairing with matching state must not show unsolicited dialog");
+
+  // Verify embedded WebContentsView received the session cookie and opened authenticated without login prompt
+  const panelAuthCheck = await electronApp.evaluate(async ({ session, webContents }) => {
+    // Also check HTTPS __Host-cora_session cookie setting works in Electron Chromium
+    const httpsSes = session.fromPartition("persist:https-cookie-verify");
+    await httpsSes.cookies.set({
+      url: "https://notseb.usecora.space",
+      name: "__Host-cora_session",
+      value: "v3.testtoken.device123.sig",
+      path: "/",
+      httpOnly: true,
+      secure: true,
+      sameSite: "strict",
+      expirationDate: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const httpsCookies = await httpsSes.cookies.get({ url: "https://notseb.usecora.space", name: "__Host-cora_session" });
+
+    // Wait for panel WebContentsView to load the space URL
+    let panelWc = null;
+    for (let i = 0; i < 40; i += 1) {
+      panelWc = webContents.getAllWebContents().find((wc) => wc.getURL().startsWith("http://127.0.0.1:") && !wc.getURL().includes("/demo"));
+      if (panelWc && !panelWc.isLoading()) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!panelWc) return { found: false, httpsCookieCount: httpsCookies.length };
+    const cookies = await panelWc.session.cookies.get({ name: "cora_session" });
+    const apiStateStatus = await panelWc.executeJavaScript(`fetch("/api/state", { headers: { "X-Cora": "1" }, credentials: "same-origin" }).then((r) => r.status)`);
+    return {
+      found: true,
+      url: panelWc.getURL(),
+      cookieCount: cookies.length,
+      apiStateStatus,
+      httpsCookieCount: httpsCookies.length,
+    };
+  });
+  assert.equal(panelAuthCheck.httpsCookieCount, 1, "Electron must accept __Host-cora_session cookie for HTTPS spaces");
+  assert.equal(panelAuthCheck.found, true, "panel WebContentsView loaded");
+  assert.equal(panelAuthCheck.cookieCount, 1, "cora_session cookie installed in panel WebContentsView session");
+  assert.equal(panelAuthCheck.apiStateStatus, 200, `panel WebContentsView must be authenticated (GET /api/state 200), got ${panelAuthCheck.apiStateStatus}`);
+  note("Single-login panel handoff verified (panel_challenge + session cookie + /api/state 200 + HTTPS __Host-cora_session)");
 
   // Wait for Live view to show Buzz and verify storage encryption
   await mainWin.click('[data-mode="live"]');

@@ -70,7 +70,8 @@ test("pairing link validation accepts https or loopback http, rejects plaintext 
   assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
   const url = authorizeURL("notseb.usecora.space", "st1234567890123456", challenge);
   assert.ok(url.startsWith("https://notseb.usecora.space/#/app?"));
-  assert.ok(url.includes(`panelChallenge=${challenge}`));
+  assert.ok(url.includes(`panel_challenge=${challenge}`), "must use snake_case panel_challenge matching Cora web/app.js");
+  assert.ok(!url.includes("panelChallenge="), "must not emit camelCase panelChallenge");
 
   const cookie = parseSessionCookie(["__Host-cora_session=abc.def; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=3600"], "https://notseb.usecora.space");
   assert.equal(cookie?.name, "__Host-cora_session");

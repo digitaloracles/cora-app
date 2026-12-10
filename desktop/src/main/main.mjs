@@ -4,7 +4,7 @@ import { hostname, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CoraClient, exchangePairing } from "../core/client.mjs";
-import { getDictionary, resolveLocale } from "../core/i18n.mjs";
+import { getDictionary, resolveLocale, t } from "../core/i18n.mjs";
 import { LocalSpaceManager, LOCAL_SERVER } from "../core/local-space.mjs";
 import { authorizeURL, newState, normalizeOrigin, panelChallenge, parseConnectLink } from "../core/pairing.mjs";
 import { SpaceStorage } from "../core/storage.mjs";
@@ -28,6 +28,15 @@ const LOCALE = resolveLocale(parseArgValue("--locale") || process.env.CORA_LOCAL
 const APP_VERSION = parseArgValue("--version-override") || process.env.CORA_APP_VERSION || PKG.version;
 const OPEN_POPOVER_AT_START = process.argv.includes("--open-popover");
 const START_MODE = parseArgValue("--mode") || "";
+
+if (process.argv.includes("--version") || process.argv.includes("-v")) {
+  console.log(`Cora ${APP_VERSION}`);
+  process.exit(0);
+}
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(`Cora ${APP_VERSION} — Desktop client\nUsage: cora [cora://connect?...] [--mode panel|live|plans|local|connect] [--locale en|it] [--version]`);
+  process.exit(0);
+}
 
 if (CUSTOM_DATA_DIR) {
   app.setPath("userData", CUSTOM_DATA_DIR);
@@ -192,7 +201,7 @@ class CoraDesktopApp {
     this.panelViews = new Map(); // server -> WebContentsView
     this.pendingPairings = new Map(); // state -> { server, verifier, createdAt }
     this.unrequestedLink = null;
-    this.pairingState = { status: "idle", error: "" };
+    this.pairingState = { status: "idle", error: "", url: "", host: "" };
     this.updateState = { status: "idle", stage: "idle", release: null, dismissed: false, error: "", verifiedPath: "", installMode: "" };
     this.localStatus = null;
     this.localStatusError = "";
@@ -447,7 +456,9 @@ class CoraDesktopApp {
           sameSite: "strict",
           expirationDate: Math.floor((savedCookie.expiresAt || Date.now() + 86400000) / 1000),
         });
-      } catch {}
+      } catch (err) {
+        console.error(`[cora] Failed to set panel session cookie for ${conn.server}:`, err?.message || err);
+      }
     }
     const view = new WebContentsView({
       webPreferences: {
@@ -458,8 +469,15 @@ class CoraDesktopApp {
       },
     });
     view.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^cora:\/\//i.test(url)) { this.handleIncomingUrl(url).catch(() => {}); return { action: "deny" }; }
       if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
       return { action: "deny" };
+    });
+    view.webContents.on("will-navigate", (event, url) => {
+      if (/^cora:\/\//i.test(url)) {
+        event.preventDefault();
+        this.handleIncomingUrl(url).catch(() => {});
+      }
     });
     view.webContents.loadURL(conn.server).catch(() => {});
     this.panelViews.set(conn.server, view);
@@ -636,25 +654,46 @@ class CoraDesktopApp {
 
   async startPairing(rawAddress) {
     const origin = normalizeOrigin(rawAddress);
-    if (!origin) throw new Error("Invalid space address");
+    if (!origin) {
+      const message = t("invalidSpaceAddress", {}, LOCALE);
+      this.pairingState = { status: "failed", error: message, url: "", host: "" };
+      this.broadcastState();
+      return { ok: false, error: message };
+    }
     const state = newState();
     const verifier = newState();
     const challenge = panelChallenge(verifier);
+    const host = new URL(origin).host;
     this.pendingPairings.set(state, { server: origin, verifier, createdAt: Date.now() });
     const url = authorizeURL(origin, state, challenge);
-    this.pairingState = { status: "waiting", error: "", url };
+    this.pairingState = { status: "waiting", error: "", url, host };
     this.broadcastState();
     if (!CUSTOM_DATA_DIR) shell.openExternal(url).catch(() => {});
-    return { url, state, challenge };
+    return { ok: true, url, state, challenge, host };
+  }
+
+  cancelPairing() {
+    this.pendingPairings.clear();
+    this.pairingState = { status: "idle", error: "", url: "", host: "" };
+    this.broadcastState();
+    return { ok: true };
+  }
+
+  reopenPairing() {
+    const url = this.pairingState?.url || "";
+    if (!url || !/^https?:\/\//i.test(url)) return { ok: false };
+    if (!CUSTOM_DATA_DIR) shell.openExternal(url).catch(() => {});
+    return { ok: true, url };
   }
 
   async handleIncomingUrl(rawUrl) {
     let link;
     try { link = parseConnectLink(rawUrl); } catch (error) {
-      this.pairingState = { status: "failed", error: error.message };
+      this.pairingState = { status: "failed", error: error.message, url: "", host: "" };
       this.broadcastState();
       return { ok: false, error: error.message };
     }
+    this.showMainWindow();
     const pending = link.state ? this.pendingPairings.get(link.state) : null;
     if (pending && pending.server === link.server) {
       this.pendingPairings.delete(link.state);
@@ -667,7 +706,8 @@ class CoraDesktopApp {
   }
 
   async #completePairing(link, verifier = "") {
-    this.pairingState = { status: "connecting", error: "" };
+    const host = new URL(link.server).host;
+    this.pairingState = { status: "connecting", error: "", url: "", host };
     this.broadcastState();
     try {
       const deviceName = hostname() || (process.platform === "win32" ? "Windows" : "Linux");
@@ -679,22 +719,24 @@ class CoraDesktopApp {
       });
       const conn = this.storage.saveConnection({
         server: link.server,
-        spaceName: new URL(link.server).host,
+        spaceName: host,
         userName: paired.user?.name || "",
         email: paired.user?.email || "",
         deviceId: paired.device?.id || "",
         local: link.server === LOCAL_SERVER,
       }, paired.token, sessionCookie);
       this.unrequestedLink = null;
-      this.pairingState = { status: "idle", error: "" };
+      this.pairingState = { status: "idle", error: "", url: "", host: "" };
       this.#attachSpace(conn);
+      await this.#ensurePanelView(conn).catch(() => {});
       this.mode = "panel";
       this.layoutViews();
       this.broadcastState();
-      return { ok: true, connection: conn };
+      this.showMainWindow();
+      return { ok: true, connection: conn, hasSessionCookie: Boolean(sessionCookie) };
     } catch (error) {
       this.unrequestedLink = null;
-      this.pairingState = { status: "failed", error: error.message || String(error) };
+      this.pairingState = { status: "failed", error: error.message || String(error), url: "", host: "" };
       this.layoutViews();
       this.broadcastState();
       return { ok: false, error: error.message || String(error) };
@@ -876,6 +918,8 @@ class CoraDesktopApp {
       return { ok: true };
     });
     ipcMain.handle("cora:start-pairing", (_e, address) => this.startPairing(address));
+    ipcMain.handle("cora:cancel-pairing", () => this.cancelPairing());
+    ipcMain.handle("cora:reopen-pairing", () => this.reopenPairing());
     ipcMain.handle("cora:connect-link", (_e, link) => this.handleIncomingUrl(link));
     ipcMain.handle("cora:confirm-unrequested", async (_e, accept) => {
       const pending = this.unrequestedLink;
