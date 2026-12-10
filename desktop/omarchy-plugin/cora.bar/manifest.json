@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "cora.bar",
+  "name": "Cora",
+  "version": "1.0.0",
+  "author": "Cora",
+  "license": "MIT",
+  "description": "Live Cora status and your pinned subscription quotas in the Omarchy top bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Cora",
+    "description": "Cora mark with active agent count and the subscription quotas you pin in the bar, plus a native detail popup.",
+    "category": "AI",
+    "aliases": [
+      "cora",
+      "cora-quotas"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "tray",
+    "defaults": {
+      "showAllWindows": true,
+      "maxGroups": 8
+    },
+    "schema": [
+      {
+        "key": "showAllWindows",
+        "type": "boolean",
+        "label": "Show both 5h and 7d windows inline",
+        "description": "Show both session and weekly windows for pinned subscriptions instead of only the tightest limit.",
+        "defaultValue": true
+      },
+      {
+        "key": "maxGroups",
+        "type": "integer",
+        "label": "Maximum providers in bar",
+        "min": 1,
+        "max": 12,
+        "step": 1,
+        "defaultValue": 8
+      }
+    ]
+  }
+}

@@ -57,7 +57,7 @@ export function authorizeURL(origin, state, challenge = "") {
   const base = normalizeOrigin(origin);
   if (!base) throw new Error("Invalid space address");
   const params = new URLSearchParams({ state });
-  if (challenge) params.set("panelChallenge", challenge);
+  if (challenge) params.set("panel_challenge", challenge);
   return `${base}/#/app?${params.toString()}`;
 }
 

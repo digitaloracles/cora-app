@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildHeatmap, decodeServerEvent, decodeSnapshot, formatTokens, quotaLevel } from "../src/core/models.mjs";
+import { buildBarSnapshot, buildHeatmap, decodeServerEvent, decodeSnapshot, formatTokens, quotaLevel } from "../src/core/models.mjs";
+import { barStatePath, OMARCHY_PLUGIN_ID, resolveBundledOmarchyPluginDir, syncOmarchyPlugin, writeBarState } from "../src/core/omarchy.mjs";
 import { authorizeURL, isLoopback, newState, normalizeOrigin, panelChallenge, parseConnectLink, parseSessionCookie } from "../src/core/pairing.mjs";
 import { SpaceStorage } from "../src/core/storage.mjs";
 import http from "node:http";
@@ -70,7 +71,8 @@ test("pairing link validation accepts https or loopback http, rejects plaintext 
   assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
   const url = authorizeURL("notseb.usecora.space", "st1234567890123456", challenge);
   assert.ok(url.startsWith("https://notseb.usecora.space/#/app?"));
-  assert.ok(url.includes(`panelChallenge=${challenge}`));
+  assert.ok(url.includes(`panel_challenge=${challenge}`), "must use snake_case panel_challenge matching Cora web/app.js");
+  assert.ok(!url.includes("panelChallenge="), "must not emit camelCase panelChallenge");
 
   const cookie = parseSessionCookie(["__Host-cora_session=abc.def; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=3600"], "https://notseb.usecora.space");
   assert.equal(cookie?.name, "__Host-cora_session");
@@ -565,5 +567,234 @@ test("LocalSpace view starts in loading/unknown state before status() resolves a
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SpaceStorage pins accounts per space, buildBarSnapshot groups quotas without secrets, and Omarchy plugin Model.js parses state", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cora-pins-test-"));
+  try {
+    const store = new SpaceStorage({ dir });
+    store.saveConnection({ server: "https://notseb.usecora.space", spaceName: "notseb", userName: "Seb", deviceId: "dev1" }, "cora_app_super_secret_token", { name: "__Host-cora_session", value: "v3.secret.cookie" });
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), []);
+    store.togglePinned("https://notseb.usecora.space", "acc-claude");
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), ["acc-claude"]);
+    store.togglePinned("https://notseb.usecora.space", "acc-codex");
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), ["acc-claude", "acc-codex"]);
+    store.togglePinned("https://notseb.usecora.space", "acc-claude");
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), ["acc-codex"]);
+
+    const sampleSpace = {
+      connection: { server: "https://notseb.usecora.space", spaceName: "notseb" },
+      connected: true,
+      revoked: false,
+      error: "",
+      snapshot: {
+        space: { name: "notseb" },
+        agents: [{ id: "ag1", name: "Radix", state: "working", enabled: true, color: "#f2a93b", live: [{ lastStep: { text: "Checking bar" } }] }],
+        choices: [],
+        plans: { open: [{ id: "p1", name: "Omarchy bar", items: ["a"], done: 0 }], history: [], next: null },
+        accounts: [
+          {
+            id: "acc-claude",
+            provider: "claude",
+            label: "Claude Max",
+            email: "seb@example.com",
+            plan: "max",
+            status: "ready",
+            usage: {
+              state: "ready",
+              windows: [
+                { id: "five_hour", kind: "session", label: "5-hour", group: "", usedPercent: 34, leftPercent: 66, resetsAt: new Date(Date.now() + 7200000).toISOString(), minutes: 300 },
+                { id: "seven_day", kind: "weekly", label: "7-day", group: "", usedPercent: 84, leftPercent: 16, resetsAt: new Date(Date.now() + 86400000).toISOString(), minutes: 10080 },
+              ],
+              balances: [],
+            },
+          },
+          {
+            id: "acc-codex",
+            provider: "codex",
+            label: "Codex Pro",
+            email: "seb@example.com",
+            plan: "pro",
+            status: "ready",
+            usage: {
+              state: "ready",
+              windows: [
+                { id: "five_hour", kind: "session", label: "5-hour", group: "", usedPercent: 95, leftPercent: 5, resetsAt: new Date(Date.now() + 1800000).toISOString(), minutes: 300 },
+              ],
+              balances: [],
+            },
+          },
+        ],
+      },
+    };
+
+    // Unpinned default: shows ONLY Cora mark (no unrequested quotas in bar, matching macOS)
+    const emptyPinSnap = buildBarSnapshot({ spaces: [sampleSpace], pinsByServer: {}, appVersion: "0.4.1", pid: 42, appCommand: "/home/u/.local/bin/cora", running: true });
+    assert.equal(emptyPinSnap.workingCount, 1);
+    assert.equal(emptyPinSnap.activePlans, 1);
+    assert.equal(emptyPinSnap.barGroups.length, 0);
+    assert.equal(emptyPinSnap.spaces[0].quotas.length, 2);
+
+    // Explicitly pinned accounts appear in barGroups grouped by provider
+    const bothSnap = buildBarSnapshot({
+      spaces: [sampleSpace],
+      pinsByServer: { "https://notseb.usecora.space": ["acc-claude", "acc-codex"] },
+      appVersion: "0.4.1",
+      pid: 42,
+      appCommand: "/home/u/.local/bin/cora",
+      running: true,
+    });
+    assert.equal(bothSnap.barGroups.length, 2);
+    assert.equal(bothSnap.barGroups[0].provider, "claude");
+    assert.equal(bothSnap.barGroups[0].items[0].lines.length, 2);
+    assert.equal(bothSnap.barGroups[0].items[0].lines[0].tag, "5h");
+    assert.equal(bothSnap.barGroups[0].items[0].lines[0].value, "66%");
+    assert.equal(bothSnap.barGroups[0].items[0].lines[1].tag, "7d");
+    assert.equal(bothSnap.barGroups[0].items[0].lines[1].value, "16%");
+    assert.equal(bothSnap.barGroups[1].items[0].level, "critical");
+
+    // Pinned filter: shows only pinned account
+    const pinnedSnap = buildBarSnapshot({ spaces: [sampleSpace], pinsByServer: store.allPins(), appVersion: "0.4.1", pid: 42, running: true });
+    assert.equal(pinnedSnap.barGroups.length, 1);
+    assert.equal(pinnedSnap.barGroups[0].provider, "codex");
+
+    // Must never leak tokens or cookies
+    const rawJson = JSON.stringify(bothSnap);
+    assert.ok(!rawJson.includes("cora_app_super_secret_token"));
+    assert.ok(!rawJson.includes("v3.secret.cookie"));
+
+    // Atomic bar-state write + Model.js contract verification
+    const stateFile = join(dir, "runtime", "cora", "bar-state.json");
+    writeBarState(bothSnap, { path: stateFile });
+    assert.equal(existsSync(stateFile), true);
+
+    const modelSrc = readFileSync(join(__dirname, "..", "omarchy-plugin", OMARCHY_PLUGIN_ID, "Model.js"), "utf8").replace(/^\.pragma library\s*/m, "");
+    const modelApi = new Function(`${modelSrc}; return { parseState, visibleBarGroups, worstLevel, formatReset, formatAgo, summaryTooltip, iconForProvider };`)();
+    const parsed = modelApi.parseState(readFileSync(stateFile, "utf8"));
+    assert.equal(parsed.running, true);
+    assert.equal(parsed.barGroups.length, 2);
+    assert.equal(modelApi.worstLevel(parsed), "critical");
+    assert.equal(modelApi.iconForProvider("claude"), "icons/claude.svg");
+    assert.match(modelApi.summaryTooltip(parsed), /notseb/);
+    assert.equal(modelApi.parseState("{broken").running, false);
+
+    // Manifest schema sanity
+    const manifest = JSON.parse(readFileSync(join(__dirname, "..", "omarchy-plugin", OMARCHY_PLUGIN_ID, "manifest.json"), "utf8"));
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.id, OMARCHY_PLUGIN_ID);
+    assert.deepEqual(manifest.kinds, ["bar-widget"]);
+    assert.equal(manifest.entryPoints.barWidget, "Panel.qml");
+    assert.equal(manifest.barWidget.defaultSection, "tray");
+
+    store.removeConnection("https://notseb.usecora.space");
+    assert.deepEqual(store.pinnedFor("https://notseb.usecora.space"), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("syncOmarchyPlugin installs bundled cora.bar in tray drawer by default and preserves user placement/removal", async () => {
+  const src = resolveBundledOmarchyPluginDir({ rootDir: join(__dirname, "..") });
+  assert.ok(src && existsSync(join(src, "Panel.qml")), "bundled cora.bar plugin must exist");
+
+  // 1. Fresh install: enables in collapsible tray drawer (--section tray), then idempotent on second run even if removed
+  const dir = mkdtempSync(join(tmpdir(), "cora-omarchy-sync-"));
+  try {
+    const omarchyDir = join(dir, ".config", "omarchy");
+    mkdirSync(join(omarchyDir, "plugins"), { recursive: true });
+    writeFileSync(join(omarchyDir, "shell.json"), JSON.stringify({
+      bar: { layout: { left: [{ id: "omarchy.workspaces" }], right: [{ id: "omarchy.tray" }], tray: [] } },
+    }, null, 2));
+
+    const calls = [];
+    const fakeExec = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { stdout: "", stderr: "" };
+    };
+    const stateDir = join(dir, "cora-state");
+    const env = { XDG_CONFIG_HOME: join(dir, ".config"), XDG_RUNTIME_DIR: dir };
+    assert.equal(barStatePath({ env, homeDir: dir }), join(dir, "cora", "bar-state.json"));
+
+    const r1 = await syncOmarchyPlugin({ homeDir: dir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+    assert.equal(r1.installed, true);
+    assert.equal(r1.changed, true);
+    assert.equal(r1.enabledNow, true);
+    assert.equal(existsSync(join(omarchyDir, "plugins", OMARCHY_PLUGIN_ID, "Panel.qml")), true);
+    assert.deepEqual(calls, [
+      ["omarchy-shell", "shell", "rescanPlugins"],
+      ["omarchy", "plugin", "enable", OMARCHY_PLUGIN_ID, "--section", "tray"],
+    ]);
+
+    // Second sync (even if user removed cora.bar from shell.json): idempotent, no re-enable
+    calls.length = 0;
+    const r2 = await syncOmarchyPlugin({ homeDir: dir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+    assert.equal(r2.installed, true);
+    assert.equal(r2.changed, false);
+    assert.equal(r2.enabledNow, false);
+    assert.equal(calls.length, 0, "must not rescan or re-enable when unchanged and already enabled once");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. Already present in tray or right without marker: respects existing placement and records enabledOnce
+  for (const layout of [
+    { tray: [{ id: OMARCHY_PLUGIN_ID }], right: [{ id: "omarchy.tray" }] },
+    { tray: [], right: [OMARCHY_PLUGIN_ID, { id: "omarchy.tray" }] },
+  ]) {
+    const existingDir = mkdtempSync(join(tmpdir(), "cora-omarchy-existing-"));
+    try {
+      const omarchyDir = join(existingDir, ".config", "omarchy");
+      mkdirSync(join(omarchyDir, "plugins"), { recursive: true });
+      writeFileSync(join(omarchyDir, "shell.json"), JSON.stringify({ bar: { layout } }, null, 2));
+
+      const calls = [];
+      const fakeExec = async (cmd, args) => {
+        calls.push([cmd, ...args]);
+        return { stdout: "", stderr: "" };
+      };
+      const stateDir = join(existingDir, "cora-state");
+      const env = { XDG_CONFIG_HOME: join(existingDir, ".config"), XDG_RUNTIME_DIR: existingDir };
+
+      const r1 = await syncOmarchyPlugin({ homeDir: existingDir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+      assert.equal(r1.alreadyPresent, true);
+      assert.equal(r1.enabledNow, false);
+      assert.deepEqual(calls, [["omarchy-shell", "shell", "rescanPlugins"]]);
+
+      calls.length = 0;
+      const r2 = await syncOmarchyPlugin({ homeDir: existingDir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+      assert.equal(r2.changed, false);
+      assert.equal(r2.enabledNow, false);
+      assert.equal(calls.length, 0);
+    } finally {
+      rmSync(existingDir, { recursive: true, force: true });
+    }
+  }
+
+  // 3. Fallback to plain enable if --section tray is rejected
+  const fbDir = mkdtempSync(join(tmpdir(), "cora-omarchy-fallback-"));
+  try {
+    const omarchyDir = join(fbDir, ".config", "omarchy");
+    mkdirSync(join(omarchyDir, "plugins"), { recursive: true });
+    writeFileSync(join(omarchyDir, "shell.json"), JSON.stringify({ bar: { layout: { right: [] } } }, null, 2));
+
+    const calls = [];
+    const fakeExec = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args.includes("--section")) throw new Error("unsupported section");
+      return { stdout: "", stderr: "" };
+    };
+    const stateDir = join(fbDir, "cora-state");
+    const env = { XDG_CONFIG_HOME: join(fbDir, ".config"), XDG_RUNTIME_DIR: fbDir };
+
+    const r = await syncOmarchyPlugin({ homeDir: fbDir, env, stateDir, sourceDir: src, appVersion: "0.4.1", exec: fakeExec });
+    assert.equal(r.enabledNow, true);
+    assert.deepEqual(calls, [
+      ["omarchy-shell", "shell", "rescanPlugins"],
+      ["omarchy", "plugin", "enable", OMARCHY_PLUGIN_ID, "--section", "tray"],
+      ["omarchy", "plugin", "enable", OMARCHY_PLUGIN_ID],
+    ]);
+  } finally {
+    rmSync(fbDir, { recursive: true, force: true });
   }
 });

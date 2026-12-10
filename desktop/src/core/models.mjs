@@ -255,3 +255,260 @@ export function formatTokens(count) {
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(Math.round(n));
 }
+
+const PROVIDER_NAMES = {
+  claude: "Claude",
+  anthropic: "Claude",
+  codex: "Codex",
+  openai: "OpenAI",
+  gemini: "Gemini",
+  antigravity: "Antigravity",
+  grok: "Grok",
+  xai: "Grok",
+  kimi: "Kimi",
+  deepseek: "DeepSeek",
+  ollama: "Ollama",
+  openrouter: "OpenRouter",
+  mistral: "Mistral",
+  qwen: "Qwen",
+  copilot: "Copilot",
+  cursor: "Cursor",
+  muse: "Muse",
+  minimax: "MiniMax",
+  fireworks: "Fireworks",
+};
+
+export function providerName(provider) {
+  const key = String(provider || "").trim().toLowerCase();
+  if (!key) return "Account";
+  return PROVIDER_NAMES[key] || (key.charAt(0).toUpperCase() + key.slice(1));
+}
+
+export function windowTag(win) {
+  if (!win) return "";
+  const id = String(win.id || "").toLowerCase();
+  const kind = String(win.kind || "").toLowerCase();
+  const mins = Number(win.minutes);
+  if (Number.isFinite(mins) && mins > 0) {
+    if (mins % 1440 === 0) return `${mins / 1440}d`;
+    if (mins % 60 === 0) return `${mins / 60}h`;
+    return `${mins}m`;
+  }
+  if (id.includes("five_hour") || id.includes("5h") || kind === "session") return "5h";
+  if (id.includes("seven_day") || id.includes("7d") || id.includes("week") || kind === "weekly") return "7d";
+  if (id.includes("month") || id.includes("30d") || kind === "monthly") return "30d";
+  if (id.includes("day") || id.includes("24h") || kind === "daily") return "1d";
+  const label = String(win.label || win.id || "").trim();
+  const match = label.match(/(\d+\s*[hdwm])/i);
+  if (match) return match[1].replace(/\s+/g, "").toLowerCase();
+  return label.slice(0, 4);
+}
+
+export function accountTitle(account, allAccounts = []) {
+  const name = providerName(account?.provider);
+  const siblings = allAccounts.filter((a) => String(a?.provider || "").toLowerCase() === String(account?.provider || "").toLowerCase());
+  const shared = siblings.length > 1;
+  if (!shared) return name;
+  const label = String(account?.label || "").trim();
+  const named = Boolean(label) && label.toLowerCase() !== name.toLowerCase();
+  const labelShared = named && siblings.filter((a) => String(a?.label || "").trim().toLowerCase() === label.toLowerCase()).length > 1;
+  const emailHead = String(account?.email || "").split("@")[0] || "";
+  const idTail = String(account?.id || "").slice(-4);
+  const detail = (named && !labelShared) ? label : (emailHead || idTail);
+  return detail && detail.toLowerCase() !== name.toLowerCase() ? `${name} · ${detail}` : name;
+}
+
+export function accountMainWindows(account) {
+  const all = Array.isArray(account?.usage?.windows) ? account.usage.windows : [];
+  const general = all.filter((w) => !w.group);
+  const list = general.length ? general : all;
+  const weight = (w) => {
+    if (Number.isFinite(Number(w.minutes)) && Number(w.minutes) > 0) return Number(w.minutes);
+    const t = windowTag(w);
+    if (t === "5h") return 300;
+    if (t === "1d") return 1440;
+    if (t === "7d") return 10080;
+    return 999999;
+  };
+  return [...list].sort((a, b) => weight(a) - weight(b)).slice(0, 2);
+}
+
+export function accountPrimaryBalance(account) {
+  const balances = Array.isArray(account?.usage?.balances) ? account.usage.balances : [];
+  if (!balances.length) return null;
+  return balances.find((b) => b.kind === "total") || balances[0];
+}
+
+export function formatBalanceText(balance) {
+  if (!balance) return "";
+  const amount = Number(balance.amount);
+  if (!Number.isFinite(amount)) return "";
+  const cur = String(balance.currency || "USD").toUpperCase();
+  const fixed = amount.toFixed(2);
+  if (cur === "USD") return `$${fixed}`;
+  if (cur === "EUR") return `€${fixed}`;
+  return `${fixed} ${cur}`;
+}
+
+export function accountTightestWindow(account) {
+  const wins = accountMainWindows(account);
+  if (!wins.length) return null;
+  return wins.reduce((best, cur) => (cur.leftPercent < best.leftPercent ? cur : best), wins[0]);
+}
+
+export function selectBarAccounts(accounts = [], pinnedIds = []) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const pins = Array.isArray(pinnedIds) ? pinnedIds.filter(Boolean) : [];
+  if (pins.length === 0) return [];
+  const pinSet = new Set(pins);
+  return list.filter((a) => pinSet.has(a.id));
+}
+
+/**
+ * Builds a secret-free snapshot consumed by the native Omarchy top-bar widget.
+ * Never includes tokens, cookies, raw credentials, or private message content.
+ */
+export function buildBarSnapshot({
+  spaces = [],
+  pinsByServer = {},
+  appVersion = "",
+  pid = 0,
+  appCommand = "cora",
+  running = true,
+  updatedAt = new Date().toISOString(),
+} = {}) {
+  let workingCount = 0;
+  let openQuestions = 0;
+  let activePlans = 0;
+  const barGroups = [];
+  const spaceViews = [];
+
+  for (const space of spaces) {
+    const conn = space?.connection || {};
+    const server = String(conn.server || "");
+    const snap = space?.snapshot || null;
+    const spaceName = snap?.space?.name || conn.spaceName || server;
+    const agents = Array.isArray(snap?.agents) ? snap.agents : [];
+    const accounts = Array.isArray(snap?.accounts) ? snap.accounts : [];
+    const choices = Array.isArray(snap?.choices) ? snap.choices : [];
+    const openPlans = Array.isArray(snap?.plans?.open) ? snap.plans.open : [];
+    const spaceWorking = agents.filter((a) => a.state === "working").length;
+    workingCount += spaceWorking;
+    openQuestions += choices.length;
+    activePlans += openPlans.length;
+
+    const pinnedIds = Array.isArray(pinsByServer[server]) ? pinsByServer[server] : [];
+    const pinSet = new Set(pinnedIds);
+    const barAccounts = selectBarAccounts(accounts, pinnedIds);
+    const shownSet = new Set(barAccounts.map((a) => a.id));
+
+    const quotas = accounts.map((acc) => {
+      const mainWins = accountMainWindows(acc);
+      const tight = accountTightestWindow(acc);
+      const bal = accountPrimaryBalance(acc);
+      const balText = formatBalanceText(bal);
+      const value = tight ? `${Math.round(tight.leftPercent)}%` : (balText || "–");
+      const level = tight ? quotaLevel(tight.leftPercent) : (bal && Number(bal.amount) <= 0 ? "critical" : "normal");
+      const title = accountTitle(acc, accounts);
+      return {
+        accountId: acc.id,
+        provider: String(acc.provider || "").toLowerCase(),
+        providerName: providerName(acc.provider),
+        title,
+        label: acc.label || "",
+        plan: acc.plan || "",
+        pinned: pinSet.has(acc.id),
+        shownInBar: shownSet.has(acc.id),
+        value,
+        level,
+        fetchedAt: acc.usage?.fetchedAt || null,
+        stale: Boolean(acc.usage?.stale),
+        issue: acc.usage?.issue || null,
+        mainWindows: mainWins.map((w) => ({
+          id: w.id,
+          tag: windowTag(w),
+          label: w.label || windowTag(w),
+          leftPercent: Math.round(w.leftPercent),
+          usedPercent: Math.round(w.usedPercent),
+          level: quotaLevel(w.leftPercent),
+          resetsAt: w.resetsAt || null,
+        })),
+        windows: (acc.usage?.windows || []).map((w) => ({
+          id: w.id,
+          tag: windowTag(w),
+          label: w.label || windowTag(w),
+          group: w.group || "",
+          leftPercent: Math.round(w.leftPercent),
+          usedPercent: Math.round(w.usedPercent),
+          level: quotaLevel(w.leftPercent),
+          resetsAt: w.resetsAt || null,
+        })),
+        balances: (acc.usage?.balances || []).map((b) => ({
+          kind: b.kind || "total",
+          text: formatBalanceText(b),
+          empty: Number(b.amount) <= 0,
+        })),
+      };
+    });
+
+    for (const q of quotas) {
+      if (!q.shownInBar) continue;
+      const lines = q.mainWindows.length > 1
+        ? q.mainWindows.map((w) => ({ tag: w.tag, value: `${w.leftPercent}%`, level: w.level }))
+        : [];
+      const item = {
+        server,
+        spaceName,
+        accountId: q.accountId,
+        provider: q.provider,
+        providerName: q.providerName,
+        title: q.title,
+        value: q.value,
+        level: q.level,
+        lines,
+      };
+      let group = barGroups.find((g) => g.provider === q.provider);
+      if (!group) {
+        group = { provider: q.provider, providerName: q.providerName, items: [] };
+        barGroups.push(group);
+      }
+      group.items.push(item);
+    }
+
+    spaceViews.push({
+      server,
+      name: spaceName,
+      connected: Boolean(space?.connected),
+      revoked: Boolean(space?.revoked),
+      error: space?.error || "",
+      workingCount: spaceWorking,
+      openQuestions: choices.length,
+      activePlans: openPlans.length,
+      hasExplicitPins: pinnedIds.length > 0,
+      agents: agents
+        .filter((a) => a.enabled || a.state === "working")
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          state: a.state,
+          color: a.color || "#f2a93b",
+          step: a.live?.[0]?.lastStep?.text || "",
+        })),
+      quotas,
+    });
+  }
+
+  return {
+    version: 1,
+    running: Boolean(running),
+    pid: Number(pid) || 0,
+    appVersion: String(appVersion || ""),
+    appCommand: String(appCommand || "cora"),
+    updatedAt,
+    workingCount,
+    openQuestions,
+    activePlans,
+    spaces: spaceViews,
+    barGroups,
+  };
+}

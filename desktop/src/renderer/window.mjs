@@ -6,6 +6,7 @@ let selectedAgentId = null;
 let pendingClosePlan = null;
 let draftSpaceAddr = "";
 let draftConnectLink = "";
+let manualLinkOpen = false;
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -132,42 +133,70 @@ function renderBrowserChrome() {
 }
 
 function renderConnectView(pane) {
+  const pairing = state.pairing || { status: "idle", error: "", host: "", url: "" };
+  const waiting = pairing.status === "waiting";
+  const connecting = pairing.status === "connecting";
+  const busy = waiting || connecting;
+  const hasSpaces = (state.spaces || []).length > 0;
   pane.innerHTML = `
-    <div class="center-card">
-      <div style="display:flex;align-items:center;gap:12px">
-        <div class="brand-mark" style="width:36px;height:36px;border-radius:9px"><img src="../../assets/icon.svg" alt="Cora" /></div>
-        <div>
+    <div class="center-card connect-card">
+      <div class="connect-head">
+        <div class="brand-mark" style="width:38px;height:38px;border-radius:10px"><img src="../../assets/icon.svg" alt="Cora" /></div>
+        <div style="flex:1;min-width:0">
           <h1 style="margin:0;font-size:18px;font-weight:600">${esc(tr("connectSpace"))}</h1>
-          <div class="small muted">${esc(tr("welcomeSubtitle"))}</div>
+          <div class="small muted" style="margin-top:2px">${esc(tr("welcomeSubtitle"))}</div>
         </div>
+        ${hasSpaces ? `<button class="btn-subtle small" id="connect-back">${esc(tr("backToSpace"))}</button>` : ""}
       </div>
       <form id="pair-form" class="field-row">
-        <input class="text-input" id="space-addr" value="${esc(draftSpaceAddr)}" placeholder="yourspace.usecora.space" required />
-        <button type="submit" class="btn-primary">${esc(tr("connect"))}</button>
+        <input class="text-input" id="space-addr" value="${esc(draftSpaceAddr)}" placeholder="yourspace.usecora.space" autocomplete="url" spellcheck="false" ${connecting ? "disabled" : ""} required />
+        <button type="submit" class="btn-primary" id="pair-submit" ${connecting ? "disabled" : ""}>${esc(connecting ? tr("connecting") : tr("connect"))}</button>
       </form>
-      <form id="direct-link-form" class="field-row">
-        <input class="text-input mono small" id="connect-link" value="${esc(draftConnectLink)}" placeholder="cora://connect?server=..." />
-        <button type="submit" class="btn-subtle">cora://</button>
-      </form>
-      ${state.pairing.error ? `<div class="small" style="color:var(--level-critical)">${esc(state.pairing.error)}</div>` : ""}
-      <div style="border-top:1px solid var(--border);padding-top:12px;display:flex;justify-content:space-between;align-items:center">
+      ${waiting ? `
+        <div class="pairing-status-card" id="pairing-waiting" role="status">
+          <div class="pairing-status-title"><span class="state-dot working"></span>${esc(tr("pairingWaitingTitle", { host: pairing.host || draftSpaceAddr }))}</div>
+          <div class="small muted">${esc(tr("pairingWaitingBody"))}</div>
+          <div class="field-row" style="margin-top:4px">
+            <button type="button" class="btn-subtle small" id="pairing-reopen">${esc(tr("reopenBrowser"))}</button>
+            <button type="button" class="btn-subtle small" id="pairing-cancel">${esc(tr("cancel"))}</button>
+          </div>
+        </div>
+      ` : ""}
+      ${connecting ? `
+        <div class="pairing-status-card" id="pairing-connecting" role="status">
+          <div class="pairing-status-title"><span class="state-dot working"></span>${esc(tr("connecting"))}</div>
+        </div>
+      ` : ""}
+      ${pairing.error ? `<div class="small" id="pairing-error" role="alert" style="color:var(--level-critical)">${esc(pairing.error)}</div>` : ""}
+      <details id="manual-link-details" class="manual-link-details" ${manualLinkOpen ? "open" : ""}>
+        <summary class="small muted">${esc(tr("manualLinkToggle"))}</summary>
+        <form id="direct-link-form" class="field-row" style="margin-top:8px">
+          <input class="text-input mono small" id="connect-link" value="${esc(draftConnectLink)}" placeholder="cora://connect?server=..." />
+          <button type="submit" class="btn-subtle">${esc(tr("connect"))}</button>
+        </form>
+      </details>
+      <div class="connect-footer">
         <span class="small muted">${esc(state.platform === "win32" ? tr("localWinTitle") : tr("localLinuxTitle"))}</span>
-        <button class="btn-subtle" id="go-local">${esc(tr("localSpace"))}</button>
+        <button class="btn-subtle" id="go-local" ${busy ? "" : ""}>${esc(tr("localSpace"))}</button>
       </div>
     </div>
   `;
   $("space-addr").addEventListener("input", (ev) => { draftSpaceAddr = ev.target.value; });
   $("connect-link").addEventListener("input", (ev) => { draftConnectLink = ev.target.value; });
+  $("manual-link-details").addEventListener("toggle", (ev) => { manualLinkOpen = ev.currentTarget.open; });
   $("pair-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const addr = $("space-addr").value.trim();
-    if (addr) window.coraDesktop.startPairing(addr);
+    if (addr) { manualLinkOpen = false; window.coraDesktop.startPairing(addr); }
   });
   $("direct-link-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const link = $("connect-link").value.trim();
     if (link) { draftConnectLink = ""; window.coraDesktop.handleConnectLink(link); }
   });
+  $("pairing-reopen")?.addEventListener("click", () => window.coraDesktop.reopenPairing());
+  $("pairing-cancel")?.addEventListener("click", () => window.coraDesktop.cancelPairing());
+  $("connect-back")?.addEventListener("click", () => window.coraDesktop.setMode("panel"));
   $("go-local").addEventListener("click", () => window.coraDesktop.setMode("local"));
 }
 
@@ -240,15 +269,21 @@ function renderLiveView(pane, space) {
     </div>
   ` : "";
 
+  const pinnedSet = new Set(space.pinnedAccounts || []);
   const quotasHtml = accounts.length ? `
     <div>
       <div class="section-label">${esc(tr("quotas"))}</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:6px">
-        ${accounts.map((acc) => `
+        ${accounts.map((acc) => {
+          const isPinned = pinnedSet.has(acc.id);
+          return `
           <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <strong>${esc(acc.label || acc.provider)}</strong>
-              <span class="badge">${esc(acc.plan || acc.status)}</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <strong style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(acc.label || acc.provider)}</strong>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <span class="badge">${esc(acc.plan || acc.status)}</span>
+                <button type="button" class="pin-btn ${isPinned ? "pinned" : ""}" data-pin-account="${esc(acc.id)}" aria-pressed="${isPinned ? "true" : "false"}" title="${esc(tr(isPinned ? "unpinTooltip" : "pinTooltip"))}">${esc(tr(isPinned ? "pinnedInBar" : "pinInBar"))}</button>
+              </div>
             </div>
             <div class="small muted">${esc(acc.email)}</div>
             ${acc.usage.windows.map((w) => {
@@ -264,7 +299,8 @@ function renderLiveView(pane, space) {
               `;
             }).join("")}
           </div>
-        `).join("")}
+        `;
+        }).join("")}
       </div>
     </div>
   ` : "";
@@ -348,6 +384,9 @@ function renderLiveView(pane, space) {
     btn.addEventListener("click", () => {
       window.coraDesktop.answerChoice(space.connection.server, btn.dataset.answerChoice, Number(btn.dataset.choiceIndex));
     });
+  });
+  pane.querySelectorAll("[data-pin-account]").forEach((btn) => {
+    btn.addEventListener("click", () => window.coraDesktop.togglePin(space.connection.server, btn.dataset.pinAccount));
   });
   pane.querySelectorAll("[data-dismiss-choice]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -543,5 +582,32 @@ function render() {
   }
 }
 
-window.coraDesktop.getState().then((initial) => { state = initial; render(); });
+function emitLayoutBounds() {
+  const ws = document.getElementById("workspace");
+  const pane = document.getElementById("main-pane");
+  if (!ws || !pane) return;
+  const wsRect = ws.getBoundingClientRect();
+  const paneRect = pane.getBoundingClientRect();
+  const chrome = document.getElementById("browser-chrome");
+  const chromeH = chrome ? Math.round(chrome.getBoundingClientRect().height) : 76;
+  window.coraDesktop.reportLayoutBounds({
+    windowWidth: Math.round(window.innerWidth),
+    windowHeight: Math.round(window.innerHeight),
+    top: Math.round(wsRect.top),
+    width: Math.round(wsRect.width),
+    height: Math.round(wsRect.height),
+    paneWidth: Math.round(paneRect.width),
+    paneHeight: Math.round(paneRect.height),
+    browserChromeHeight: chromeH > 0 ? chromeH : 76,
+  });
+}
+
+if (typeof ResizeObserver === "function") {
+  const ro = new ResizeObserver(() => emitLayoutBounds());
+  const ws = document.getElementById("workspace");
+  if (ws) ro.observe(ws);
+}
+window.addEventListener("resize", () => emitLayoutBounds());
+
+window.coraDesktop.getState().then((initial) => { state = initial; render(); emitLayoutBounds(); });
 window.coraDesktop.onState((next) => { state = next; render(); });

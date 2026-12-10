@@ -1,11 +1,13 @@
 import { app, BrowserWindow, Menu, Tray, WebContentsView, ipcMain, nativeImage, safeStorage, session, shell } from "electron";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { hostname, release } from "node:os";
+import { homedir, hostname, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CoraClient, exchangePairing } from "../core/client.mjs";
-import { getDictionary, resolveLocale } from "../core/i18n.mjs";
+import { getDictionary, resolveLocale, t } from "../core/i18n.mjs";
 import { LocalSpaceManager, LOCAL_SERVER } from "../core/local-space.mjs";
+import { buildBarSnapshot } from "../core/models.mjs";
+import { barStatePath, isOmarchyEnvironment, resolveBundledOmarchyPluginDir, syncOmarchyPlugin, writeBarState } from "../core/omarchy.mjs";
 import { authorizeURL, newState, normalizeOrigin, panelChallenge, parseConnectLink } from "../core/pairing.mjs";
 import { SpaceStorage } from "../core/storage.mjs";
 import { checkLatestRelease, downloadAndVerifyUpdate, installVerifiedUpdate } from "../core/updates.mjs";
@@ -18,9 +20,13 @@ const ICON_PATH = join(ROOT_DIR, "assets", "icon.png");
 const PRELOAD_PATH = join(__dirname, "preload.cjs");
 const PKG = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8"));
 
-function parseArgValue(flag) {
-  const idx = process.argv.indexOf(flag);
-  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : "";
+function parseArgValue(flag, argv = process.argv) {
+  const list = Array.isArray(argv) ? argv : [];
+  const prefix = `${flag}=`;
+  const eq = list.find((a) => typeof a === "string" && a.startsWith(prefix));
+  if (eq) return eq.slice(prefix.length);
+  const idx = list.indexOf(flag);
+  return idx >= 0 && idx + 1 < list.length && !String(list[idx + 1]).startsWith("-") ? list[idx + 1] : "";
 }
 
 const CUSTOM_DATA_DIR = parseArgValue("--data-dir") || process.env.CORA_DATA_DIR || "";
@@ -28,6 +34,24 @@ const LOCALE = resolveLocale(parseArgValue("--locale") || process.env.CORA_LOCAL
 const APP_VERSION = parseArgValue("--version-override") || process.env.CORA_APP_VERSION || PKG.version;
 const OPEN_POPOVER_AT_START = process.argv.includes("--open-popover");
 const START_MODE = parseArgValue("--mode") || "";
+const BAR_STATE_OVERRIDE = parseArgValue("--bar-state-path") || process.env.CORA_BAR_STATE_PATH || "";
+
+function resolveAppCommand() {
+  if (process.env.APPIMAGE && existsSync(process.env.APPIMAGE)) return process.env.APPIMAGE;
+  const userBin = join(homedir(), ".local", "bin", "cora");
+  if (existsSync(userBin)) return userBin;
+  if (app.isPackaged && process.execPath) return process.execPath;
+  return "cora";
+}
+
+if (process.argv.includes("--version") || process.argv.includes("-v")) {
+  console.log(`Cora ${APP_VERSION}`);
+  process.exit(0);
+}
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(`Cora ${APP_VERSION} — Desktop client\nUsage: cora [cora://connect?...] [--mode panel|live|plans|local|connect] [--locale en|it] [--version]`);
+  process.exit(0);
+}
 
 if (CUSTOM_DATA_DIR) {
   app.setPath("userData", CUSTOM_DATA_DIR);
@@ -187,12 +211,14 @@ class CoraDesktopApp {
     this.mainWindow = null;
     this.popoverWindow = null;
     this.tray = null;
+    this.omarchyBarActive = false;
+    this.rendererBounds = null;
     this.mode = START_MODE || "panel";
     this.spaces = new Map(); // server -> runtime state
     this.panelViews = new Map(); // server -> WebContentsView
     this.pendingPairings = new Map(); // state -> { server, verifier, createdAt }
     this.unrequestedLink = null;
-    this.pairingState = { status: "idle", error: "" };
+    this.pairingState = { status: "idle", error: "", url: "", host: "" };
     this.updateState = { status: "idle", stage: "idle", release: null, dismissed: false, error: "", verifiedPath: "", installMode: "" };
     this.localStatus = null;
     this.localStatusError = "";
@@ -229,8 +255,9 @@ class CoraDesktopApp {
     this.#checkVersionMigration();
     this.#installMenu();
     this.#registerIpc();
+    this.omarchyBarActive = process.platform === "linux" && !CUSTOM_DATA_DIR && isOmarchyEnvironment();
     this.#createMainWindow();
-    this.#createTray();
+    if (!this.omarchyBarActive) this.#createTray();
     if (OPEN_POPOVER_AT_START) this.openPopover();
 
     // Load saved spaces
@@ -249,6 +276,10 @@ class CoraDesktopApp {
     }
     this.refreshLocalStatus().catch(() => {});
     this.checkForUpdates().catch(() => {});
+    if (process.platform === "linux" && !CUSTOM_DATA_DIR) {
+      const pluginSrc = resolveBundledOmarchyPluginDir({ rootDir: ROOT_DIR, resourcesPath: process.resourcesPath });
+      syncOmarchyPlugin({ stateDir: join(app.getPath("userData"), "cora-state"), sourceDir: pluginSrc, appVersion: APP_VERSION }).catch(() => {});
+    }
 
     // Handle cora:// link passed on initial argv
     const initialLink = process.argv.find((arg) => typeof arg === "string" && arg.startsWith("cora://"));
@@ -264,7 +295,28 @@ class CoraDesktopApp {
       }
     } catch {}
     app.on("second-instance", (_event, argv) => {
-      const link = argv.find((arg) => typeof arg === "string" && arg.startsWith("cora://"));
+      const list = Array.isArray(argv) ? argv : [];
+      const pinSpec = parseArgValue("--cora-toggle-pin", list);
+      if (pinSpec) {
+        const sep = pinSpec.indexOf("|");
+        if (sep > 0) {
+          const server = decodeURIComponent(pinSpec.slice(0, sep));
+          const accountId = decodeURIComponent(pinSpec.slice(sep + 1));
+          this.togglePin(server, accountId);
+        }
+        return;
+      }
+      if (list.includes("--cora-quit")) {
+        app.quit();
+        return;
+      }
+      if (list.includes("--cora-refresh") || list.includes("--refresh")) {
+        this.refreshAllSpaces().catch(() => {});
+        return;
+      }
+      const nextMode = parseArgValue("--mode", list);
+      if (nextMode) this.setMode(nextMode);
+      const link = list.find((arg) => typeof arg === "string" && arg.startsWith("cora://"));
       if (link) this.handleIncomingUrl(link).catch(() => {});
       this.showMainWindow();
     });
@@ -334,6 +386,7 @@ class CoraDesktopApp {
       title: "Cora",
       icon,
       show: true,
+      autoHideMenuBar: process.platform === "linux",
       backgroundColor: "#141416",
       webPreferences: {
         preload: PRELOAD_PATH,
@@ -343,8 +396,17 @@ class CoraDesktopApp {
       },
     });
     this.mainWindow.loadFile(join(RENDERER_DIR, "window.html"));
-    this.mainWindow.on("resize", () => this.layoutViews());
-    this.mainWindow.on("show", () => this.pageBridge.scheduleReport());
+    const scheduleLayout = () => {
+      this.layoutViews();
+      setTimeout(() => this.layoutViews(), 50);
+    };
+    this.mainWindow.on("resize", scheduleLayout);
+    this.mainWindow.on("resized", scheduleLayout);
+    this.mainWindow.on("maximize", scheduleLayout);
+    this.mainWindow.on("unmaximize", scheduleLayout);
+    this.mainWindow.on("enter-full-screen", scheduleLayout);
+    this.mainWindow.on("leave-full-screen", scheduleLayout);
+    this.mainWindow.on("show", () => { scheduleLayout(); this.pageBridge.scheduleReport(); });
     this.mainWindow.on("hide", () => this.pageBridge.scheduleReport());
     this.mainWindow.on("minimize", () => this.pageBridge.scheduleReport());
     this.mainWindow.on("restore", () => this.pageBridge.scheduleReport());
@@ -406,7 +468,9 @@ class CoraDesktopApp {
 
   showMainWindow() {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) {
+      this.rendererBounds = null;
       this.#createMainWindow();
+      this.layoutViews();
     }
     this.mainWindow.show();
     this.mainWindow.focus();
@@ -447,7 +511,9 @@ class CoraDesktopApp {
           sameSite: "strict",
           expirationDate: Math.floor((savedCookie.expiresAt || Date.now() + 86400000) / 1000),
         });
-      } catch {}
+      } catch (err) {
+        console.error(`[cora] Failed to set panel session cookie for ${conn.server}:`, err?.message || err);
+      }
     }
     const view = new WebContentsView({
       webPreferences: {
@@ -458,8 +524,15 @@ class CoraDesktopApp {
       },
     });
     view.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^cora:\/\//i.test(url)) { this.handleIncomingUrl(url).catch(() => {}); return { action: "deny" }; }
       if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
       return { action: "deny" };
+    });
+    view.webContents.on("will-navigate", (event, url) => {
+      if (/^cora:\/\//i.test(url)) {
+        event.preventDefault();
+        this.handleIncomingUrl(url).catch(() => {});
+      }
     });
     view.webContents.loadURL(conn.server).catch(() => {});
     this.panelViews.set(conn.server, view);
@@ -468,8 +541,12 @@ class CoraDesktopApp {
 
   layoutViews() {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
-    const [width, height] = this.mainWindow.getContentSize();
-    const contentH = Math.max(0, height - TOP_BAR_HEIGHT);
+    const [winW, winH] = this.mainWindow.getContentSize();
+    const rb = this.rendererBounds;
+    const topY = rb && rb.top > 0 ? rb.top : TOP_BAR_HEIGHT;
+    const width = rb && rb.width > 0 ? rb.width : winW;
+    const contentH = rb && rb.height > 0 ? rb.height : Math.max(0, winH - topY);
+    const chromeH = rb && rb.browserChromeHeight > 0 ? rb.browserChromeHeight : BROWSER_BAR_HEIGHT;
     const selected = this.storage.selectedServer();
     const showBrowser = this.browser.open;
     const splitX = showBrowser ? Math.round(width * 0.54) : width;
@@ -482,7 +559,7 @@ class CoraDesktopApp {
         if (!this.mainWindow.contentView.children.includes(view)) {
           this.mainWindow.contentView.addChildView(view);
         }
-        view.setBounds({ x: 0, y: TOP_BAR_HEIGHT, width: splitX, height: contentH });
+        view.setBounds({ x: 0, y: topY, width: splitX, height: contentH });
       } else if (this.mainWindow.contentView.children.includes(view)) {
         this.mainWindow.contentView.removeChildView(view);
       }
@@ -498,9 +575,9 @@ class CoraDesktopApp {
         }
         tab.view.setBounds({
           x: splitX,
-          y: TOP_BAR_HEIGHT + BROWSER_BAR_HEIGHT,
+          y: topY + chromeH,
           width: Math.max(0, width - splitX),
-          height: Math.max(0, height - TOP_BAR_HEIGHT - BROWSER_BAR_HEIGHT),
+          height: Math.max(0, contentH - chromeH),
         });
       } else if (this.mainWindow.contentView.children.includes(tab.view)) {
         this.mainWindow.contentView.removeChildView(tab.view);
@@ -636,25 +713,46 @@ class CoraDesktopApp {
 
   async startPairing(rawAddress) {
     const origin = normalizeOrigin(rawAddress);
-    if (!origin) throw new Error("Invalid space address");
+    if (!origin) {
+      const message = t("invalidSpaceAddress", {}, LOCALE);
+      this.pairingState = { status: "failed", error: message, url: "", host: "" };
+      this.broadcastState();
+      return { ok: false, error: message };
+    }
     const state = newState();
     const verifier = newState();
     const challenge = panelChallenge(verifier);
+    const host = new URL(origin).host;
     this.pendingPairings.set(state, { server: origin, verifier, createdAt: Date.now() });
     const url = authorizeURL(origin, state, challenge);
-    this.pairingState = { status: "waiting", error: "", url };
+    this.pairingState = { status: "waiting", error: "", url, host };
     this.broadcastState();
     if (!CUSTOM_DATA_DIR) shell.openExternal(url).catch(() => {});
-    return { url, state, challenge };
+    return { ok: true, url, state, challenge, host };
+  }
+
+  cancelPairing() {
+    this.pendingPairings.clear();
+    this.pairingState = { status: "idle", error: "", url: "", host: "" };
+    this.broadcastState();
+    return { ok: true };
+  }
+
+  reopenPairing() {
+    const url = this.pairingState?.url || "";
+    if (!url || !/^https?:\/\//i.test(url)) return { ok: false };
+    if (!CUSTOM_DATA_DIR) shell.openExternal(url).catch(() => {});
+    return { ok: true, url };
   }
 
   async handleIncomingUrl(rawUrl) {
     let link;
     try { link = parseConnectLink(rawUrl); } catch (error) {
-      this.pairingState = { status: "failed", error: error.message };
+      this.pairingState = { status: "failed", error: error.message, url: "", host: "" };
       this.broadcastState();
       return { ok: false, error: error.message };
     }
+    this.showMainWindow();
     const pending = link.state ? this.pendingPairings.get(link.state) : null;
     if (pending && pending.server === link.server) {
       this.pendingPairings.delete(link.state);
@@ -667,7 +765,8 @@ class CoraDesktopApp {
   }
 
   async #completePairing(link, verifier = "") {
-    this.pairingState = { status: "connecting", error: "" };
+    const host = new URL(link.server).host;
+    this.pairingState = { status: "connecting", error: "", url: "", host };
     this.broadcastState();
     try {
       const deviceName = hostname() || (process.platform === "win32" ? "Windows" : "Linux");
@@ -679,26 +778,54 @@ class CoraDesktopApp {
       });
       const conn = this.storage.saveConnection({
         server: link.server,
-        spaceName: new URL(link.server).host,
+        spaceName: host,
         userName: paired.user?.name || "",
         email: paired.user?.email || "",
         deviceId: paired.device?.id || "",
         local: link.server === LOCAL_SERVER,
       }, paired.token, sessionCookie);
       this.unrequestedLink = null;
-      this.pairingState = { status: "idle", error: "" };
+      this.pairingState = { status: "idle", error: "", url: "", host: "" };
       this.#attachSpace(conn);
+      await this.#ensurePanelView(conn).catch(() => {});
       this.mode = "panel";
       this.layoutViews();
       this.broadcastState();
-      return { ok: true, connection: conn };
+      this.showMainWindow();
+      return { ok: true, connection: conn, hasSessionCookie: Boolean(sessionCookie) };
     } catch (error) {
       this.unrequestedLink = null;
-      this.pairingState = { status: "failed", error: error.message || String(error) };
+      this.pairingState = { status: "failed", error: error.message || String(error), url: "", host: "" };
       this.layoutViews();
       this.broadcastState();
       return { ok: false, error: error.message || String(error) };
     }
+  }
+
+  togglePin(server, accountId) {
+    const pins = this.storage.togglePinned(server, accountId);
+    this.broadcastState();
+    return { ok: true, pinnedAccounts: pins };
+  }
+
+  async refreshAllSpaces() {
+    await Promise.all([...this.spaces.values()].map((entry) => this.#refreshEntry(entry).catch(() => {})));
+  }
+
+  publishBarState(state, { running = true } = {}) {
+    if (process.platform !== "linux" && !BAR_STATE_OVERRIDE) return;
+    if (CUSTOM_DATA_DIR && !BAR_STATE_OVERRIDE) return;
+    try {
+      const snap = buildBarSnapshot({
+        spaces: state?.spaces || [],
+        pinsByServer: this.storage.allPins(),
+        appVersion: APP_VERSION,
+        pid: running ? process.pid : 0,
+        appCommand: resolveAppCommand(),
+        running,
+      });
+      writeBarState(snap, BAR_STATE_OVERRIDE ? { path: BAR_STATE_OVERRIDE } : {});
+    } catch {}
   }
 
   async refreshSelected() {
@@ -816,6 +943,7 @@ class CoraDesktopApp {
         : null;
       return {
         connection: conn,
+        pinnedAccounts: this.storage.pinnedFor(conn.server),
         connected: Boolean(entry?.connected),
         revoked: Boolean(entry?.revoked),
         error: entry?.error || "",
@@ -858,9 +986,16 @@ class CoraDesktopApp {
       const working = state.spaces.reduce((sum, s) => sum + (s.snapshot?.agents?.filter((a) => a.state === "working").length || 0), 0);
       this.tray.setToolTip(working > 0 ? `Cora · ${working} working` : "Cora");
     }
+    this.publishBarState(state, { running: true });
   }
 
   #registerIpc() {
+    ipcMain.on("cora:layout-bounds", (_e, bounds) => {
+      if (bounds && bounds.width > 0 && bounds.height > 0) {
+        this.rendererBounds = bounds;
+        this.layoutViews();
+      }
+    });
     ipcMain.handle("cora:get-state", () => this.buildState());
     ipcMain.handle("cora:set-mode", (_e, mode) => { this.setMode(mode); return { ok: true }; });
     ipcMain.handle("cora:select-space", (_e, server) => {
@@ -870,12 +1005,15 @@ class CoraDesktopApp {
       this.broadcastState();
       return { ok: true };
     });
+    ipcMain.handle("cora:toggle-pin", (_e, { server, accountId }) => this.togglePin(server, accountId));
     ipcMain.handle("cora:refresh-space", async (_e, server) => {
       const entry = this.spaces.get(server || this.storage.selectedServer());
       if (entry) await this.#refreshEntry(entry);
       return { ok: true };
     });
     ipcMain.handle("cora:start-pairing", (_e, address) => this.startPairing(address));
+    ipcMain.handle("cora:cancel-pairing", () => this.cancelPairing());
+    ipcMain.handle("cora:reopen-pairing", () => this.reopenPairing());
     ipcMain.handle("cora:connect-link", (_e, link) => this.handleIncomingUrl(link));
     ipcMain.handle("cora:confirm-unrequested", async (_e, accept) => {
       const pending = this.unrequestedLink;
@@ -1001,6 +1139,7 @@ class CoraDesktopApp {
 
 const instance = new CoraDesktopApp();
 app.whenReady().then(() => instance.start());
+app.on("before-quit", () => { try { instance.publishBarState(instance.buildState(), { running: false }); } catch {} });
 app.on("window-all-closed", () => {
-  if (CUSTOM_DATA_DIR || !instance.tray) app.quit();
+  if (CUSTOM_DATA_DIR || (!instance.tray && !instance.omarchyBarActive)) app.quit();
 });

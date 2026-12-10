@@ -570,6 +570,54 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--bg);
 }
 
+
+.connect-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.pairing-status-card {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pairing-status-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.manual-link-details {
+  padding-top: 2px;
+}
+.manual-link-details summary {
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.manual-link-details summary::-webkit-details-marker { display: none; }
+.manual-link-details summary::before {
+  content: "▸ ";
+  display: inline-block;
+  margin-right: 2px;
+}
+.manual-link-details[open] summary::before {
+  content: "▾ ";
+}
+.connect-footer {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
 /* Modal confirmation */
 .modal-backdrop {
   position: fixed;
@@ -634,4 +682,24 @@ body.popover {
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
+}
+
+.pin-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pin-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--ink);
+}
+.pin-btn.pinned {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
 }

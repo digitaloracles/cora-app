@@ -110,7 +110,7 @@ object SpaceOrigin {
     fun authorizeUrl(origin: String, state: String, challenge: String = ""): String {
         val base = normalize(origin) ?: throw IllegalArgumentException("Invalid space address")
         val encState = URLEncoder.encode(state, StandardCharsets.UTF_8.name())
-        val chPart = if (challenge.isNotEmpty()) "&panelChallenge=${URLEncoder.encode(challenge, StandardCharsets.UTF_8.name())}" else ""
+        val chPart = if (challenge.isNotEmpty()) "&panel_challenge=${URLEncoder.encode(challenge, StandardCharsets.UTF_8.name())}" else ""
         return "$base/#/app?state=$encState$chPart"
     }
 

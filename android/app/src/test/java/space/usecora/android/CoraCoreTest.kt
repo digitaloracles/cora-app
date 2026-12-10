@@ -81,7 +81,7 @@ class CoraCoreTest {
         val verifier = SpaceOrigin.newState()
         val challenge = SpaceOrigin.panelChallenge(verifier)
         assertEquals(43, challenge.length)
-        assertTrue(SpaceOrigin.authorizeUrl("notseb.usecora.space", "st1234567890123456", challenge).contains("panelChallenge=$challenge"))
+        assertTrue(SpaceOrigin.authorizeUrl("notseb.usecora.space", "st1234567890123456", challenge).contains("panel_challenge=$challenge"))
 
         val cookie = SpaceOrigin.parseSessionCookie(
             listOf("__Host-cora_session=abc.def; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=3600"),

@@ -8,9 +8,13 @@ contextBridge.exposeInMainWorld("coraDesktop", {
     return () => ipcRenderer.removeListener("cora:state", wrapped);
   },
   setMode: (mode) => ipcRenderer.invoke("cora:set-mode", mode),
+  reportLayoutBounds: (bounds) => ipcRenderer.send("cora:layout-bounds", bounds),
   selectSpace: (server) => ipcRenderer.invoke("cora:select-space", server),
   refreshSpace: (server) => ipcRenderer.invoke("cora:refresh-space", server),
+  togglePin: (server, accountId) => ipcRenderer.invoke("cora:toggle-pin", { server, accountId }),
   startPairing: (address) => ipcRenderer.invoke("cora:start-pairing", address),
+  cancelPairing: () => ipcRenderer.invoke("cora:cancel-pairing"),
+  reopenPairing: () => ipcRenderer.invoke("cora:reopen-pairing"),
   handleConnectLink: (link) => ipcRenderer.invoke("cora:connect-link", link),
   confirmUnrequested: (accept) => ipcRenderer.invoke("cora:confirm-unrequested", accept),
   disconnectSpace: (server) => ipcRenderer.invoke("cora:disconnect-space", server),
