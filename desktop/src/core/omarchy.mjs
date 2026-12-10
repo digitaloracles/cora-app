@@ -106,7 +106,11 @@ function shellJsonHasWidget(shellJsonPath, pluginId) {
 }
 
 async function defaultExec(cmd, args, env) {
-  return execFileAsync(cmd, args, { env, timeout: 15000 });
+  const childEnv = { ...env };
+  if (!childEnv.OMARCHY_PATH && existsSync("/usr/share/omarchy")) {
+    childEnv.OMARCHY_PATH = "/usr/share/omarchy";
+  }
+  return execFileAsync(cmd, args, { env: childEnv, timeout: 15000 });
 }
 
 /**

@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("coraDesktop", {
     return () => ipcRenderer.removeListener("cora:state", wrapped);
   },
   setMode: (mode) => ipcRenderer.invoke("cora:set-mode", mode),
+  reportLayoutBounds: (bounds) => ipcRenderer.send("cora:layout-bounds", bounds),
   selectSpace: (server) => ipcRenderer.invoke("cora:select-space", server),
   refreshSpace: (server) => ipcRenderer.invoke("cora:refresh-space", server),
   togglePin: (server, accountId) => ipcRenderer.invoke("cora:toggle-pin", { server, accountId }),

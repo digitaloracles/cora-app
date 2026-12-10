@@ -629,18 +629,30 @@ test("SpaceStorage pins accounts per space, buildBarSnapshot groups quotas witho
       },
     };
 
-    // Unpinned default: shows ALL accounts with quota readings
-    const allSnap = buildBarSnapshot({ spaces: [sampleSpace], pinsByServer: {}, appVersion: "0.4.1", pid: 42, appCommand: "/home/u/.local/bin/cora", running: true });
-    assert.equal(allSnap.workingCount, 1);
-    assert.equal(allSnap.activePlans, 1);
-    assert.equal(allSnap.barGroups.length, 2);
-    assert.equal(allSnap.barGroups[0].provider, "claude");
-    assert.equal(allSnap.barGroups[0].items[0].lines.length, 2);
-    assert.equal(allSnap.barGroups[0].items[0].lines[0].tag, "5h");
-    assert.equal(allSnap.barGroups[0].items[0].lines[0].value, "66%");
-    assert.equal(allSnap.barGroups[0].items[0].lines[1].tag, "7d");
-    assert.equal(allSnap.barGroups[0].items[0].lines[1].value, "16%");
-    assert.equal(allSnap.barGroups[1].items[0].level, "critical");
+    // Unpinned default: shows ONLY Cora mark (no unrequested quotas in bar, matching macOS)
+    const emptyPinSnap = buildBarSnapshot({ spaces: [sampleSpace], pinsByServer: {}, appVersion: "0.4.1", pid: 42, appCommand: "/home/u/.local/bin/cora", running: true });
+    assert.equal(emptyPinSnap.workingCount, 1);
+    assert.equal(emptyPinSnap.activePlans, 1);
+    assert.equal(emptyPinSnap.barGroups.length, 0);
+    assert.equal(emptyPinSnap.spaces[0].quotas.length, 2);
+
+    // Explicitly pinned accounts appear in barGroups grouped by provider
+    const bothSnap = buildBarSnapshot({
+      spaces: [sampleSpace],
+      pinsByServer: { "https://notseb.usecora.space": ["acc-claude", "acc-codex"] },
+      appVersion: "0.4.1",
+      pid: 42,
+      appCommand: "/home/u/.local/bin/cora",
+      running: true,
+    });
+    assert.equal(bothSnap.barGroups.length, 2);
+    assert.equal(bothSnap.barGroups[0].provider, "claude");
+    assert.equal(bothSnap.barGroups[0].items[0].lines.length, 2);
+    assert.equal(bothSnap.barGroups[0].items[0].lines[0].tag, "5h");
+    assert.equal(bothSnap.barGroups[0].items[0].lines[0].value, "66%");
+    assert.equal(bothSnap.barGroups[0].items[0].lines[1].tag, "7d");
+    assert.equal(bothSnap.barGroups[0].items[0].lines[1].value, "16%");
+    assert.equal(bothSnap.barGroups[1].items[0].level, "critical");
 
     // Pinned filter: shows only pinned account
     const pinnedSnap = buildBarSnapshot({ spaces: [sampleSpace], pinsByServer: store.allPins(), appVersion: "0.4.1", pid: 42, running: true });
@@ -648,13 +660,13 @@ test("SpaceStorage pins accounts per space, buildBarSnapshot groups quotas witho
     assert.equal(pinnedSnap.barGroups[0].provider, "codex");
 
     // Must never leak tokens or cookies
-    const rawJson = JSON.stringify(allSnap);
+    const rawJson = JSON.stringify(bothSnap);
     assert.ok(!rawJson.includes("cora_app_super_secret_token"));
     assert.ok(!rawJson.includes("v3.secret.cookie"));
 
     // Atomic bar-state write + Model.js contract verification
     const stateFile = join(dir, "runtime", "cora", "bar-state.json");
-    writeBarState(allSnap, { path: stateFile });
+    writeBarState(bothSnap, { path: stateFile });
     assert.equal(existsSync(stateFile), true);
 
     const modelSrc = readFileSync(join(__dirname, "..", "omarchy-plugin", OMARCHY_PLUGIN_ID, "Model.js"), "utf8").replace(/^\.pragma library\s*/m, "");
@@ -687,7 +699,7 @@ test("syncOmarchyPlugin installs bundled cora.bar idempotently and enables once 
     const omarchyDir = join(dir, ".config", "omarchy");
     mkdirSync(join(omarchyDir, "plugins"), { recursive: true });
     writeFileSync(join(omarchyDir, "shell.json"), JSON.stringify({
-      bar: { layout: { right: [{ id: "omarchy.tray" }] } },
+      bar: { layout: { left: [{ id: "omarchy.workspaces" }], right: [{ id: "omarchy.tray" }] } },
     }, null, 2));
 
     const src = resolveBundledOmarchyPluginDir({ rootDir: join(__dirname, "..") });

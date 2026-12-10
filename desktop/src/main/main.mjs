@@ -7,7 +7,7 @@ import { CoraClient, exchangePairing } from "../core/client.mjs";
 import { getDictionary, resolveLocale, t } from "../core/i18n.mjs";
 import { LocalSpaceManager, LOCAL_SERVER } from "../core/local-space.mjs";
 import { buildBarSnapshot } from "../core/models.mjs";
-import { barStatePath, resolveBundledOmarchyPluginDir, syncOmarchyPlugin, writeBarState } from "../core/omarchy.mjs";
+import { barStatePath, isOmarchyEnvironment, resolveBundledOmarchyPluginDir, syncOmarchyPlugin, writeBarState } from "../core/omarchy.mjs";
 import { authorizeURL, newState, normalizeOrigin, panelChallenge, parseConnectLink } from "../core/pairing.mjs";
 import { SpaceStorage } from "../core/storage.mjs";
 import { checkLatestRelease, downloadAndVerifyUpdate, installVerifiedUpdate } from "../core/updates.mjs";
@@ -20,9 +20,13 @@ const ICON_PATH = join(ROOT_DIR, "assets", "icon.png");
 const PRELOAD_PATH = join(__dirname, "preload.cjs");
 const PKG = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8"));
 
-function parseArgValue(flag) {
-  const idx = process.argv.indexOf(flag);
-  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : "";
+function parseArgValue(flag, argv = process.argv) {
+  const list = Array.isArray(argv) ? argv : [];
+  const prefix = `${flag}=`;
+  const eq = list.find((a) => typeof a === "string" && a.startsWith(prefix));
+  if (eq) return eq.slice(prefix.length);
+  const idx = list.indexOf(flag);
+  return idx >= 0 && idx + 1 < list.length && !String(list[idx + 1]).startsWith("-") ? list[idx + 1] : "";
 }
 
 const CUSTOM_DATA_DIR = parseArgValue("--data-dir") || process.env.CORA_DATA_DIR || "";
@@ -207,6 +211,8 @@ class CoraDesktopApp {
     this.mainWindow = null;
     this.popoverWindow = null;
     this.tray = null;
+    this.omarchyBarActive = false;
+    this.rendererBounds = null;
     this.mode = START_MODE || "panel";
     this.spaces = new Map(); // server -> runtime state
     this.panelViews = new Map(); // server -> WebContentsView
@@ -249,8 +255,9 @@ class CoraDesktopApp {
     this.#checkVersionMigration();
     this.#installMenu();
     this.#registerIpc();
+    this.omarchyBarActive = process.platform === "linux" && !CUSTOM_DATA_DIR && isOmarchyEnvironment();
     this.#createMainWindow();
-    this.#createTray();
+    if (!this.omarchyBarActive) this.#createTray();
     if (OPEN_POPOVER_AT_START) this.openPopover();
 
     // Load saved spaces
@@ -289,19 +296,26 @@ class CoraDesktopApp {
     } catch {}
     app.on("second-instance", (_event, argv) => {
       const list = Array.isArray(argv) ? argv : [];
-      const pinIdx = list.indexOf("--toggle-pin");
-      if (pinIdx >= 0 && pinIdx + 2 < list.length) {
-        this.togglePin(list[pinIdx + 1], list[pinIdx + 2]);
+      const pinSpec = parseArgValue("--cora-toggle-pin", list);
+      if (pinSpec) {
+        const sep = pinSpec.indexOf("|");
+        if (sep > 0) {
+          const server = decodeURIComponent(pinSpec.slice(0, sep));
+          const accountId = decodeURIComponent(pinSpec.slice(sep + 1));
+          this.togglePin(server, accountId);
+        }
         return;
       }
-      if (list.includes("--refresh")) {
+      if (list.includes("--cora-quit")) {
+        app.quit();
+        return;
+      }
+      if (list.includes("--cora-refresh") || list.includes("--refresh")) {
         this.refreshAllSpaces().catch(() => {});
         return;
       }
-      const modeIdx = list.indexOf("--mode");
-      if (modeIdx >= 0 && modeIdx + 1 < list.length) {
-        this.setMode(list[modeIdx + 1]);
-      }
+      const nextMode = parseArgValue("--mode", list);
+      if (nextMode) this.setMode(nextMode);
       const link = list.find((arg) => typeof arg === "string" && arg.startsWith("cora://"));
       if (link) this.handleIncomingUrl(link).catch(() => {});
       this.showMainWindow();
@@ -372,6 +386,7 @@ class CoraDesktopApp {
       title: "Cora",
       icon,
       show: true,
+      autoHideMenuBar: process.platform === "linux",
       backgroundColor: "#141416",
       webPreferences: {
         preload: PRELOAD_PATH,
@@ -381,8 +396,17 @@ class CoraDesktopApp {
       },
     });
     this.mainWindow.loadFile(join(RENDERER_DIR, "window.html"));
-    this.mainWindow.on("resize", () => this.layoutViews());
-    this.mainWindow.on("show", () => this.pageBridge.scheduleReport());
+    const scheduleLayout = () => {
+      this.layoutViews();
+      setTimeout(() => this.layoutViews(), 50);
+    };
+    this.mainWindow.on("resize", scheduleLayout);
+    this.mainWindow.on("resized", scheduleLayout);
+    this.mainWindow.on("maximize", scheduleLayout);
+    this.mainWindow.on("unmaximize", scheduleLayout);
+    this.mainWindow.on("enter-full-screen", scheduleLayout);
+    this.mainWindow.on("leave-full-screen", scheduleLayout);
+    this.mainWindow.on("show", () => { scheduleLayout(); this.pageBridge.scheduleReport(); });
     this.mainWindow.on("hide", () => this.pageBridge.scheduleReport());
     this.mainWindow.on("minimize", () => this.pageBridge.scheduleReport());
     this.mainWindow.on("restore", () => this.pageBridge.scheduleReport());
@@ -444,7 +468,9 @@ class CoraDesktopApp {
 
   showMainWindow() {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) {
+      this.rendererBounds = null;
       this.#createMainWindow();
+      this.layoutViews();
     }
     this.mainWindow.show();
     this.mainWindow.focus();
@@ -515,8 +541,12 @@ class CoraDesktopApp {
 
   layoutViews() {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
-    const [width, height] = this.mainWindow.getContentSize();
-    const contentH = Math.max(0, height - TOP_BAR_HEIGHT);
+    const [winW, winH] = this.mainWindow.getContentSize();
+    const rb = this.rendererBounds;
+    const topY = rb && rb.top > 0 ? rb.top : TOP_BAR_HEIGHT;
+    const width = rb && rb.width > 0 ? rb.width : winW;
+    const contentH = rb && rb.height > 0 ? rb.height : Math.max(0, winH - topY);
+    const chromeH = rb && rb.browserChromeHeight > 0 ? rb.browserChromeHeight : BROWSER_BAR_HEIGHT;
     const selected = this.storage.selectedServer();
     const showBrowser = this.browser.open;
     const splitX = showBrowser ? Math.round(width * 0.54) : width;
@@ -529,7 +559,7 @@ class CoraDesktopApp {
         if (!this.mainWindow.contentView.children.includes(view)) {
           this.mainWindow.contentView.addChildView(view);
         }
-        view.setBounds({ x: 0, y: TOP_BAR_HEIGHT, width: splitX, height: contentH });
+        view.setBounds({ x: 0, y: topY, width: splitX, height: contentH });
       } else if (this.mainWindow.contentView.children.includes(view)) {
         this.mainWindow.contentView.removeChildView(view);
       }
@@ -545,9 +575,9 @@ class CoraDesktopApp {
         }
         tab.view.setBounds({
           x: splitX,
-          y: TOP_BAR_HEIGHT + BROWSER_BAR_HEIGHT,
+          y: topY + chromeH,
           width: Math.max(0, width - splitX),
-          height: Math.max(0, height - TOP_BAR_HEIGHT - BROWSER_BAR_HEIGHT),
+          height: Math.max(0, contentH - chromeH),
         });
       } else if (this.mainWindow.contentView.children.includes(tab.view)) {
         this.mainWindow.contentView.removeChildView(tab.view);
@@ -960,6 +990,12 @@ class CoraDesktopApp {
   }
 
   #registerIpc() {
+    ipcMain.on("cora:layout-bounds", (_e, bounds) => {
+      if (bounds && bounds.width > 0 && bounds.height > 0) {
+        this.rendererBounds = bounds;
+        this.layoutViews();
+      }
+    });
     ipcMain.handle("cora:get-state", () => this.buildState());
     ipcMain.handle("cora:set-mode", (_e, mode) => { this.setMode(mode); return { ok: true }; });
     ipcMain.handle("cora:select-space", (_e, server) => {
@@ -1105,5 +1141,5 @@ const instance = new CoraDesktopApp();
 app.whenReady().then(() => instance.start());
 app.on("before-quit", () => { try { instance.publishBarState(instance.buildState(), { running: false }); } catch {} });
 app.on("window-all-closed", () => {
-  if (CUSTOM_DATA_DIR || !instance.tray) app.quit();
+  if (CUSTOM_DATA_DIR || (!instance.tray && !instance.omarchyBarActive)) app.quit();
 });

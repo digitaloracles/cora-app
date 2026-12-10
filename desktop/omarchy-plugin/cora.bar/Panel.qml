@@ -22,16 +22,16 @@ Panel {
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color warningColor: Commons.Color.warning
-  readonly property color normalBarFill: "#34d399"
+  readonly property color normalBarFill: "#48b885"
   readonly property color brandAccent: "#f2a93b"
   readonly property color dim: Qt.darker(foreground, 1.55)
-  readonly property color surfaceCard: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.05)
-  readonly property color surfaceBorder: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.11)
+  readonly property color surfaceCard: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.045)
+  readonly property color surfaceBorder: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.10)
   readonly property color surfaceTrack: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.14)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
-  readonly property bool stackedWindows: setting("stackedWindows", true) !== false
-  readonly property int maxGroups: Math.max(1, Math.min(12, Number(setting("maxGroups", 6)) || 6))
+  readonly property bool showAllWindows: setting("showAllWindows", true) !== false
+  readonly property int maxGroups: Math.max(1, Math.min(12, Number(setting("maxGroups", 8)) || 8))
 
   readonly property string statePath: {
     var rt = Quickshell.env("XDG_RUNTIME_DIR")
@@ -72,8 +72,7 @@ Panel {
   function launchCora(mode) {
     var args = [coraCommand()]
     if (mode && String(mode).length > 0) {
-      args.push("--mode")
-      args.push(String(mode))
+      args.push("--mode=" + String(mode))
     }
     Quickshell.execDetached(args)
   }
@@ -82,13 +81,28 @@ Panel {
     stateFile.reread()
     root.nowMs = Date.now()
     if (cora.running) {
-      Quickshell.execDetached([coraCommand(), "--refresh"])
+      Quickshell.execDetached([coraCommand(), "--cora-refresh"])
     }
   }
 
   function togglePin(server, accountId) {
     if (!server || !accountId) return
-    Quickshell.execDetached([coraCommand(), "--toggle-pin", String(server), String(accountId)])
+    Quickshell.execDetached([
+      coraCommand(),
+      "--cora-toggle-pin=" + encodeURIComponent(String(server)) + "|" + encodeURIComponent(String(accountId))
+    ])
+  }
+
+  function formatInlineItem(item) {
+    if (!item) return "–"
+    if (root.showAllWindows && item.lines && item.lines.length > 1) {
+      var parts = []
+      for (var i = 0; i < item.lines.length; i++) {
+        parts.push(item.lines[i].tag + " " + item.lines[i].value)
+      }
+      return parts.join(" · ")
+    }
+    return item.value || "–"
   }
 
   function inMiddleOfBar() {
@@ -117,13 +131,22 @@ Panel {
     else root.openPanel()
   }
 
+  function scrollBy(delta) {
+    if (!panelFlick) return
+    var maxY = Math.max(0, panelFlick.contentHeight - panelFlick.height)
+    panelFlick.contentY = Math.max(0, Math.min(maxY, panelFlick.contentY + delta))
+  }
+
   onOpenedChanged: {
     if (!opened && centredOnBar && bar && typeof bar.setCenterHoverRevealSuppressed === "function") {
       bar.setCenterHoverRevealSuppressed(false)
     } else if (opened) {
       root.nowMs = Date.now()
       stateFile.reread()
-      Qt.callLater(function() { if (keyCatcher) keyCatcher.forceActiveFocus() })
+      Qt.callLater(function() {
+        if (panelFlick) panelFlick.contentY = 0
+        if (keyCatcher) keyCatcher.forceActiveFocus()
+      })
     }
   }
 
@@ -175,13 +198,14 @@ Panel {
     Row {
       id: barRow
       anchors.centerIn: parent
-      spacing: Style.space(8)
+      spacing: Style.space(10)
 
       CoraMark {
         anchors.verticalCenter: parent.verticalCenter
-        iconSize: Math.min(16, Math.max(13, Style.bar.iconSize))
+        iconSize: 13
         color: root.barForeground
         accentColor: root.brandAccent
+        fontFamily: root.fontFamily
         workingCount: root.cora.running ? root.cora.workingCount : 0
         dimmed: !root.cora.running
       }
@@ -199,76 +223,102 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             provider: groupRow.modelData.provider || ""
             providerName: groupRow.modelData.providerName || ""
-            iconSize: 13
+            iconSize: 11
             color: root.barForeground
+            opacity: 0.85
             fontFamily: root.fontFamily
           }
 
           Repeater {
             model: groupRow.modelData.items || []
 
-            Item {
-              id: subSlot
+            Row {
+              id: itemSlot
               required property var modelData
-              readonly property bool useStacked: root.stackedWindows && modelData.lines && modelData.lines.length > 1
+              required property int index
               anchors.verticalCenter: parent.verticalCenter
-              implicitWidth: useStacked ? stackedCol.implicitWidth : singleVal.implicitWidth
-              implicitHeight: useStacked ? stackedCol.implicitHeight : singleVal.implicitHeight
-              width: implicitWidth
-              height: implicitHeight
+              spacing: Style.space(4)
 
-              Column {
-                id: stackedCol
-                visible: subSlot.useStacked
-                anchors.centerIn: parent
-                spacing: -1
+              Text {
+                visible: itemSlot.index > 0
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                renderType: Text.NativeRendering
+                text: "·"
+                color: root.barForeground
+                opacity: 0.4
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.weight: Font.Normal
+              }
+
+              Row {
+                visible: root.showAllWindows && itemSlot.modelData.lines && itemSlot.modelData.lines.length > 1
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(6)
 
                 Repeater {
-                  model: subSlot.useStacked ? subSlot.modelData.lines : []
+                  model: (root.showAllWindows && itemSlot.modelData.lines && itemSlot.modelData.lines.length > 1) ? itemSlot.modelData.lines : []
 
                   Row {
-                    id: lineRow
+                    id: winPair
                     required property var modelData
+                    anchors.verticalCenter: parent.verticalCenter
                     spacing: Style.space(2)
 
                     Text {
+                      anchors.verticalCenter: parent.verticalCenter
                       textFormat: Text.PlainText
-                      text: lineRow.modelData.tag || ""
+                      renderType: Text.NativeRendering
+                      text: winPair.modelData.tag || ""
                       color: root.barForeground
-                      opacity: 0.62
+                      opacity: 0.48
                       font.family: root.fontFamily
-                      font.pixelSize: 8
-                      font.weight: Font.Medium
-                      anchors.baseline: lineVal.baseline
+                      font.pixelSize: Style.font.caption
+                      font.weight: Font.Normal
                     }
 
                     Text {
-                      id: lineVal
+                      anchors.verticalCenter: parent.verticalCenter
                       textFormat: Text.PlainText
-                      text: lineRow.modelData.value || ""
-                      color: root.levelColor(lineRow.modelData.level, root.barForeground)
+                      renderType: Text.NativeRendering
+                      text: winPair.modelData.value || ""
+                      color: root.levelColor(winPair.modelData.level, root.barForeground)
                       font.family: root.fontFamily
-                      font.pixelSize: 9.5
-                      font.weight: Font.DemiBold
+                      font.pixelSize: Style.font.bodySmall
+                      font.weight: Font.Normal
                     }
                   }
                 }
               }
 
               Text {
-                id: singleVal
-                visible: !subSlot.useStacked
-                anchors.centerIn: parent
+                visible: !(root.showAllWindows && itemSlot.modelData.lines && itemSlot.modelData.lines.length > 1)
+                anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: subSlot.modelData.value || "–"
-                color: root.levelColor(subSlot.modelData.level, root.barForeground)
+                renderType: Text.NativeRendering
+                text: itemSlot.modelData.value || "–"
+                color: root.levelColor(itemSlot.modelData.level, root.barForeground)
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.weight: Font.DemiBold
+                font.pixelSize: Style.font.bodySmall
+                font.weight: Font.Normal
               }
             }
           }
         }
+      }
+
+      Text {
+        visible: !root.vertical && root.cora.running && root.cora.barGroups.length > root.visibleGroups.length
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        renderType: Text.NativeRendering
+        text: "+" + (root.cora.barGroups.length - root.visibleGroups.length)
+        color: root.barForeground
+        opacity: 0.55
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        font.weight: Font.Normal
       }
     }
   }
@@ -281,18 +331,26 @@ Panel {
     open: root.opened
     centerOnBar: root.centredOnBar
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(384))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight + Style.space(4), Style.space(580))
+    contentWidth: panel.fittedContentWidth(Style.space(360))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight + Style.space(4), Style.space(560))
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
+      onMoveRequested: function(dx, dy) {
+        if (dy !== 0) root.scrollBy(dy * Style.space(48))
+      }
       onTextKey: function(key) {
         var lower = String(key || "").toLowerCase()
         if (lower === "r") root.refreshCora()
         else if (lower === "o") { root.launchCora("panel"); root.close() }
+      }
+
+      WheelScroll {
+        flickable: panelFlick
+        stepHeight: Style.space(28)
       }
 
       Flickable {
@@ -301,10 +359,12 @@ Panel {
         contentWidth: width
         contentHeight: column.implicitHeight
         clip: true
+        interactive: false
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
-        interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: ScrollBar {
+          policy: panelFlick.contentHeight > panelFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+        }
 
         Column {
           id: column
@@ -315,12 +375,13 @@ Panel {
           // ---- Hero header --------------------------------------------------
           RowLayout {
             width: parent.width
-            spacing: Style.space(10)
+            spacing: Style.space(8)
 
             CoraMark {
-              iconSize: 22
+              iconSize: 18
               color: root.foreground
               accentColor: root.brandAccent
+              fontFamily: root.fontFamily
               workingCount: root.cora.running ? root.cora.workingCount : 0
               dimmed: !root.cora.running
               Layout.alignment: Qt.AlignVCenter
@@ -328,21 +389,23 @@ Panel {
 
             ColumnLayout {
               Layout.fillWidth: true
-              spacing: Style.space(1)
+              spacing: 1
 
               Text {
                 textFormat: Text.PlainText
+                renderType: Text.NativeRendering
                 Layout.fillWidth: true
                 text: root.primaryTitle
                 color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.title
-                font.weight: Font.DemiBold
+                font.weight: Font.Medium
                 elide: Text.ElideRight
               }
 
               Text {
                 textFormat: Text.PlainText
+                renderType: Text.NativeRendering
                 Layout.fillWidth: true
                 text: {
                   if (!root.cora.running) return "Cora app is not running"
@@ -357,25 +420,29 @@ Panel {
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
+                font.weight: Font.Normal
                 elide: Text.ElideRight
               }
             }
 
             Rectangle {
               visible: root.cora.running
-              implicitWidth: Style.space(28)
-              implicitHeight: Style.space(26)
-              radius: Style.space(7)
+              implicitWidth: refreshLbl.implicitWidth + Style.space(12)
+              implicitHeight: Style.space(24)
+              radius: Style.space(6)
               color: refreshMouse.containsMouse ? root.surfaceBorder : root.surfaceCard
               border.width: 1
               border.color: root.surfaceBorder
 
               Text {
+                id: refreshLbl
                 anchors.centerIn: parent
-                text: "↻"
+                textFormat: Text.PlainText
+                renderType: Text.NativeRendering
+                text: "Refresh"
                 color: root.foreground
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.body
+                font.pixelSize: Style.font.caption
               }
 
               MouseArea {
@@ -388,20 +455,21 @@ Panel {
             }
 
             Rectangle {
-              implicitWidth: openLabel.implicitWidth + Style.space(16)
-              implicitHeight: Style.space(26)
-              radius: Style.space(7)
+              implicitWidth: openLabel.implicitWidth + Style.space(14)
+              implicitHeight: Style.space(24)
+              radius: Style.space(6)
               color: openMouse.containsMouse ? Qt.lighter(root.brandAccent, 1.08) : root.brandAccent
 
               Text {
                 id: openLabel
                 anchors.centerIn: parent
                 textFormat: Text.PlainText
-                text: root.cora.running ? "Open Cora" : "Launch Cora"
+                renderType: Text.NativeRendering
+                text: root.cora.running ? "Open" : "Launch"
                 color: "#15130f"
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
-                font.weight: Font.DemiBold
+                font.weight: Font.Medium
               }
 
               MouseArea {
@@ -420,36 +488,28 @@ Panel {
           PanelSeparator { foreground: root.foreground }
 
           // ---- Not running / empty states -----------------------------------
-          Column {
+          Text {
             visible: !root.cora.running
+            textFormat: Text.PlainText
+            renderType: Text.NativeRendering
             width: parent.width
-            spacing: Style.space(6)
-
-            Text {
-              textFormat: Text.PlainText
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: "Launch Cora to stream live subscription quotas and active agents into the bar."
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-            }
+            wrapMode: Text.WordWrap
+            text: "Launch Cora to view live quotas and pin subscriptions to the bar."
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
           }
 
-          Column {
+          Text {
             visible: root.cora.running && !root.hasSpaces
+            textFormat: Text.PlainText
+            renderType: Text.NativeRendering
             width: parent.width
-            spacing: Style.space(6)
-
-            Text {
-              textFormat: Text.PlainText
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: "No Cora space is connected yet. Open Cora and enter your space address to link it."
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-            }
+            wrapMode: Text.WordWrap
+            text: "No Cora space is connected yet. Open Cora and enter your space address to link it."
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
           }
 
           // ---- Spaces & Quotas ----------------------------------------------
@@ -461,14 +521,13 @@ Panel {
               required property var modelData
               required property int index
               width: column.width
-              spacing: Style.space(8)
+              spacing: Style.space(7)
 
               PanelSeparator {
                 visible: spaceBlock.index > 0
                 foreground: root.foreground
               }
 
-              // Space header when multiple spaces are connected
               RowLayout {
                 visible: root.cora.spaces.length > 1
                 width: parent.width
@@ -476,25 +535,25 @@ Panel {
 
                 Text {
                   textFormat: Text.PlainText
+                  renderType: Text.NativeRendering
                   Layout.fillWidth: true
                   text: spaceBlock.modelData.name || spaceBlock.modelData.server
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
-                  font.weight: Font.DemiBold
+                  font.weight: Font.Medium
                 }
 
                 Text {
                   textFormat: Text.PlainText
+                  renderType: Text.NativeRendering
                   text: spaceBlock.modelData.workingCount > 0 ? (spaceBlock.modelData.workingCount + " working") : ""
                   color: root.brandAccent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
-                  font.weight: Font.DemiBold
                 }
               }
 
-              // Quotas section header
               RowLayout {
                 visible: spaceBlock.modelData.quotas && spaceBlock.modelData.quotas.length > 0
                 width: parent.width
@@ -502,24 +561,24 @@ Panel {
 
                 Text {
                   textFormat: Text.PlainText
+                  renderType: Text.NativeRendering
                   text: "Quotas"
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
-                  font.weight: Font.DemiBold
                   Layout.fillWidth: true
                 }
 
                 Text {
                   textFormat: Text.PlainText
-                  text: spaceBlock.modelData.hasExplicitPins ? "Pinned in bar" : "All in bar · pin to filter"
+                  renderType: Text.NativeRendering
+                  text: spaceBlock.modelData.hasExplicitPins ? "Pinned shown in bar" : "Pin to show in bar"
                   color: root.dim
                   font.family: root.fontFamily
-                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.pixelSize: Style.font.caption
                 }
               }
 
-              // Quota cards
               Repeater {
                 model: spaceBlock.modelData.quotas || []
 
@@ -527,19 +586,19 @@ Panel {
                   id: quotaCard
                   required property var modelData
                   width: spaceBlock.width
-                  implicitHeight: quotaCol.implicitHeight + Style.space(16)
-                  radius: Style.space(8)
+                  implicitHeight: quotaCol.implicitHeight + Style.space(14)
+                  radius: Style.space(7)
                   color: root.surfaceCard
                   border.width: 1
-                  border.color: quotaCard.modelData.pinned ? Qt.rgba(0.95, 0.66, 0.23, 0.45) : root.surfaceBorder
+                  border.color: quotaCard.modelData.pinned ? Qt.rgba(0.95, 0.66, 0.23, 0.42) : root.surfaceBorder
 
                   Column {
                     id: quotaCol
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: Style.space(8)
-                    spacing: Style.space(6)
+                    anchors.margins: Style.space(7)
+                    spacing: Style.space(5)
 
                     RowLayout {
                       width: parent.width
@@ -548,53 +607,59 @@ Panel {
                       ProviderGlyph {
                         provider: quotaCard.modelData.provider || ""
                         providerName: quotaCard.modelData.providerName || ""
-                        iconSize: 14
+                        iconSize: 12
                         color: root.foreground
+                        opacity: 0.9
                         fontFamily: root.fontFamily
                         Layout.alignment: Qt.AlignVCenter
                       }
 
                       Text {
                         textFormat: Text.PlainText
+                        renderType: Text.NativeRendering
                         Layout.fillWidth: true
                         text: quotaCard.modelData.title || quotaCard.modelData.providerName || "Account"
                         color: root.foreground
                         font.family: root.fontFamily
-                        font.pixelSize: Style.font.body
-                        font.weight: Font.DemiBold
+                        font.pixelSize: Style.font.bodySmall
+                        font.weight: Font.Medium
                         elide: Text.ElideRight
                       }
 
                       Text {
                         visible: Boolean(quotaCard.modelData.plan)
                         textFormat: Text.PlainText
+                        renderType: Text.NativeRendering
                         text: String(quotaCard.modelData.plan || "")
                         color: root.dim
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
+                        Layout.maximumWidth: Style.space(86)
+                        elide: Text.ElideRight
                       }
 
                       Rectangle {
                         implicitWidth: pinTxt.implicitWidth + Style.space(10)
-                        implicitHeight: Style.space(20)
+                        implicitHeight: Style.space(19)
                         radius: Style.space(5)
                         color: quotaCard.modelData.pinned
-                          ? Qt.rgba(0.95, 0.66, 0.23, 0.20)
+                          ? Qt.rgba(0.95, 0.66, 0.23, 0.18)
                           : (pinMouse.containsMouse ? root.surfaceBorder : "transparent")
                         border.width: 1
                         border.color: quotaCard.modelData.pinned
-                          ? Qt.rgba(0.95, 0.66, 0.23, 0.55)
+                          ? Qt.rgba(0.95, 0.66, 0.23, 0.50)
                           : root.surfaceBorder
 
                         Text {
                           id: pinTxt
                           anchors.centerIn: parent
                           textFormat: Text.PlainText
+                          renderType: Text.NativeRendering
                           text: quotaCard.modelData.pinned ? "Pinned" : "Pin"
                           color: quotaCard.modelData.pinned ? root.brandAccent : root.dim
                           font.family: root.fontFamily
-                          font.pixelSize: Math.max(9, Style.font.caption - 1)
-                          font.weight: Font.DemiBold
+                          font.pixelSize: Style.font.caption
+                          font.weight: Font.Normal
                         }
 
                         MouseArea {
@@ -607,7 +672,6 @@ Panel {
                       }
                     }
 
-                    // Quota windows
                     Repeater {
                       model: quotaCard.modelData.windows || []
 
@@ -615,7 +679,7 @@ Panel {
                         id: winBlock
                         required property var modelData
                         width: quotaCol.width
-                        spacing: Style.space(3)
+                        spacing: Style.space(2)
 
                         RowLayout {
                           width: parent.width
@@ -623,8 +687,9 @@ Panel {
 
                           Text {
                             textFormat: Text.PlainText
+                            renderType: Text.NativeRendering
                             Layout.fillWidth: true
-                            text: winBlock.modelData.label || winBlock.modelData.tag || ""
+                            text: winBlock.modelData.group ? (winBlock.modelData.group + " · " + (winBlock.modelData.tag || winBlock.modelData.label || "")) : (winBlock.modelData.label || winBlock.modelData.tag || "")
                             color: root.dim
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.caption
@@ -633,27 +698,28 @@ Panel {
 
                           Text {
                             textFormat: Text.PlainText
+                            renderType: Text.NativeRendering
                             text: String(winBlock.modelData.leftPercent) + "% left"
                             color: root.levelColor(winBlock.modelData.level, root.foreground)
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.caption
-                            font.weight: Font.DemiBold
+                            font.weight: Font.Normal
                           }
                         }
 
                         Rectangle {
                           width: parent.width
-                          height: 5
-                          radius: 3
+                          height: 4
+                          radius: 2
                           color: root.surfaceTrack
 
                           Rectangle {
                             height: parent.height
-                            radius: 3
+                            radius: 2
                             width: {
                               var pct = Math.max(0, Math.min(100, Number(winBlock.modelData.leftPercent) || 0))
                               if (pct <= 0) return 0
-                              return Math.max(5, Math.round(parent.width * pct / 100))
+                              return Math.max(4, Math.round(parent.width * pct / 100))
                             }
                             color: root.barFillColor(winBlock.modelData.level)
                           }
@@ -666,25 +732,26 @@ Panel {
 
                           Text {
                             textFormat: Text.PlainText
+                            renderType: Text.NativeRendering
                             Layout.fillWidth: true
                             text: Model.formatReset(winBlock.modelData.resetsAt, root.nowMs)
                             color: root.dim
                             font.family: root.fontFamily
-                            font.pixelSize: Math.max(9, Style.font.caption - 1)
+                            font.pixelSize: Style.font.caption
                           }
 
                           Text {
                             textFormat: Text.PlainText
+                            renderType: Text.NativeRendering
                             text: String(winBlock.modelData.usedPercent) + "% used"
                             color: root.dim
                             font.family: root.fontFamily
-                            font.pixelSize: Math.max(9, Style.font.caption - 1)
+                            font.pixelSize: Style.font.caption
                           }
                         }
                       }
                     }
 
-                    // Balances (pay-as-you-go accounts)
                     Repeater {
                       model: quotaCard.modelData.balances || []
 
@@ -696,6 +763,7 @@ Panel {
 
                         Text {
                           textFormat: Text.PlainText
+                          renderType: Text.NativeRendering
                           Layout.fillWidth: true
                           text: balRow.modelData.kind === "total" ? "Balance" : String(balRow.modelData.kind || "Balance")
                           color: root.dim
@@ -705,11 +773,11 @@ Panel {
 
                         Text {
                           textFormat: Text.PlainText
+                          renderType: Text.NativeRendering
                           text: balRow.modelData.text || ""
                           color: balRow.modelData.empty ? root.urgent : root.foreground
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.caption
-                          font.weight: Font.DemiBold
                         }
                       }
                     }
@@ -718,6 +786,7 @@ Panel {
                       visible: (!quotaCard.modelData.windows || quotaCard.modelData.windows.length === 0)
                         && (!quotaCard.modelData.balances || quotaCard.modelData.balances.length === 0)
                       textFormat: Text.PlainText
+                      renderType: Text.NativeRendering
                       text: quotaCard.modelData.issue === "AUTH_REQUIRED" ? "Sign-in required in Cora" : "No quota reading yet"
                       color: quotaCard.modelData.issue === "AUTH_REQUIRED" ? root.warningColor : root.dim
                       font.family: root.fontFamily
@@ -727,7 +796,6 @@ Panel {
                 }
               }
 
-              // Working agents summary + quick links
               RowLayout {
                 visible: (spaceBlock.modelData.agents && spaceBlock.modelData.agents.length > 0)
                   || spaceBlock.modelData.openQuestions > 0
@@ -737,6 +805,7 @@ Panel {
 
                 Text {
                   textFormat: Text.PlainText
+                  renderType: Text.NativeRendering
                   Layout.fillWidth: true
                   text: {
                     var parts = []
@@ -754,11 +823,11 @@ Panel {
 
                 Text {
                   textFormat: Text.PlainText
+                  renderType: Text.NativeRendering
                   text: "Live ›"
                   color: root.brandAccent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
-                  font.weight: Font.DemiBold
 
                   MouseArea {
                     anchors.fill: parent

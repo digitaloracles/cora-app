@@ -13,6 +13,7 @@ var KNOWN_ICONS = {
   deepseek: "icons/deepseek.svg",
   ollama: "icons/ollama.svg",
   mistral: "icons/mistral.svg",
+  muse: "icons/muse.svg",
   qwen: "icons/qwen.svg"
 };
 
@@ -64,7 +65,7 @@ function parseState(rawText) {
 
 function visibleBarGroups(state, maxGroups) {
   var groups = state && Array.isArray(state.barGroups) ? state.barGroups : [];
-  var limit = Math.max(1, Math.min(12, Number(maxGroups) || 6));
+  var limit = Math.max(1, Math.min(16, Number(maxGroups) || 12));
   return groups.slice(0, limit);
 }
 

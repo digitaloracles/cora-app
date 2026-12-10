@@ -582,5 +582,32 @@ function render() {
   }
 }
 
-window.coraDesktop.getState().then((initial) => { state = initial; render(); });
+function emitLayoutBounds() {
+  const ws = document.getElementById("workspace");
+  const pane = document.getElementById("main-pane");
+  if (!ws || !pane) return;
+  const wsRect = ws.getBoundingClientRect();
+  const paneRect = pane.getBoundingClientRect();
+  const chrome = document.getElementById("browser-chrome");
+  const chromeH = chrome ? Math.round(chrome.getBoundingClientRect().height) : 76;
+  window.coraDesktop.reportLayoutBounds({
+    windowWidth: Math.round(window.innerWidth),
+    windowHeight: Math.round(window.innerHeight),
+    top: Math.round(wsRect.top),
+    width: Math.round(wsRect.width),
+    height: Math.round(wsRect.height),
+    paneWidth: Math.round(paneRect.width),
+    paneHeight: Math.round(paneRect.height),
+    browserChromeHeight: chromeH > 0 ? chromeH : 76,
+  });
+}
+
+if (typeof ResizeObserver === "function") {
+  const ro = new ResizeObserver(() => emitLayoutBounds());
+  const ws = document.getElementById("workspace");
+  if (ws) ro.observe(ws);
+}
+window.addEventListener("resize", () => emitLayoutBounds());
+
+window.coraDesktop.getState().then((initial) => { state = initial; render(); emitLayoutBounds(); });
 window.coraDesktop.onState((next) => { state = next; render(); });

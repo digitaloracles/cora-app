@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Cora",
   "license": "MIT",
-  "description": "Live Cora subscription quotas, active agents, and quick access to Cora in the Omarchy top bar.",
+  "description": "Live Cora status and your pinned subscription quotas in the Omarchy top bar.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Cora",
-    "description": "Subscription quotas and active agent count from Cora directly in the Omarchy bar, with a native detail popup.",
+    "description": "Cora mark with active agent count and the subscription quotas you pin in the bar, plus a native detail popup.",
     "category": "AI",
     "aliases": [
       "cora",
@@ -23,15 +23,15 @@
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "stackedWindows": true,
-      "maxGroups": 6
+      "showAllWindows": true,
+      "maxGroups": 8
     },
     "schema": [
       {
-        "key": "stackedWindows",
+        "key": "showAllWindows",
         "type": "boolean",
-        "label": "Stack 5h / 7d windows",
-        "description": "Show two-window subscriptions stacked (5h above 7d), matching macOS Cora.",
+        "label": "Show both 5h and 7d windows inline",
+        "description": "Show both session and weekly windows for pinned subscriptions instead of only the tightest limit.",
         "defaultValue": true
       },
       {
@@ -41,7 +41,7 @@
         "min": 1,
         "max": 12,
         "step": 1,
-        "defaultValue": 6
+        "defaultValue": 8
       }
     ]
   }

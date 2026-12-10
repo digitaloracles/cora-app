@@ -295,7 +295,8 @@ export function windowTag(win) {
     return `${mins}m`;
   }
   if (id.includes("five_hour") || id.includes("5h") || kind === "session") return "5h";
-  if (id.includes("seven_day") || id.includes("7d") || kind === "weekly") return "7d";
+  if (id.includes("seven_day") || id.includes("7d") || id.includes("week") || kind === "weekly") return "7d";
+  if (id.includes("month") || id.includes("30d") || kind === "monthly") return "30d";
   if (id.includes("day") || id.includes("24h") || kind === "daily") return "1d";
   const label = String(win.label || win.id || "").trim();
   const match = label.match(/(\d+\s*[hdwm])/i);
@@ -305,12 +306,16 @@ export function windowTag(win) {
 
 export function accountTitle(account, allAccounts = []) {
   const name = providerName(account?.provider);
-  const shared = allAccounts.filter((a) => String(a?.provider || "").toLowerCase() === String(account?.provider || "").toLowerCase()).length > 1;
+  const siblings = allAccounts.filter((a) => String(a?.provider || "").toLowerCase() === String(account?.provider || "").toLowerCase());
+  const shared = siblings.length > 1;
+  if (!shared) return name;
   const label = String(account?.label || "").trim();
   const named = Boolean(label) && label.toLowerCase() !== name.toLowerCase();
+  const labelShared = named && siblings.filter((a) => String(a?.label || "").trim().toLowerCase() === label.toLowerCase()).length > 1;
   const emailHead = String(account?.email || "").split("@")[0] || "";
-  const detail = named ? label : (emailHead || String(account?.id || ""));
-  return shared && detail && detail.toLowerCase() !== name.toLowerCase() ? `${name} · ${detail}` : name;
+  const idTail = String(account?.id || "").slice(-4);
+  const detail = (named && !labelShared) ? label : (emailHead || idTail);
+  return detail && detail.toLowerCase() !== name.toLowerCase() ? `${name} · ${detail}` : name;
 }
 
 export function accountMainWindows(account) {
@@ -354,11 +359,9 @@ export function accountTightestWindow(account) {
 export function selectBarAccounts(accounts = [], pinnedIds = []) {
   const list = Array.isArray(accounts) ? accounts : [];
   const pins = Array.isArray(pinnedIds) ? pinnedIds.filter(Boolean) : [];
-  if (pins.length > 0) {
-    const pinSet = new Set(pins);
-    return list.filter((a) => pinSet.has(a.id));
-  }
-  return list.filter((a) => (a?.usage?.windows?.length || 0) > 0 || (a?.usage?.balances?.length || 0) > 0);
+  if (pins.length === 0) return [];
+  const pinSet = new Set(pins);
+  return list.filter((a) => pinSet.has(a.id));
 }
 
 /**

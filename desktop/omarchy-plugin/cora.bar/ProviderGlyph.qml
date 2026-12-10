@@ -3,22 +3,20 @@ import QtQuick.Effects
 import qs.Commons
 import "Model.js" as Model
 
-// Monochrome provider icon tinted cleanly to the bar or popup foreground using
-// Omarchy's standard alpha-mask MultiEffect pattern, with a compact text fallback.
 Item {
   id: root
 
   property string provider: ""
   property string providerName: ""
-  property real iconSize: 13
+  property real iconSize: 11
   property color color: Color.foreground
   property string fontFamily: Style.font.family
 
   readonly property string iconRelPath: Model.iconForProvider(provider)
   readonly property bool hasIcon: iconRelPath !== ""
 
-  implicitWidth: hasIcon ? iconSize : fallbackText.implicitWidth
-  implicitHeight: iconSize
+  implicitWidth: hasIcon ? Math.round(iconSize) : Math.round(fallbackText.implicitWidth)
+  implicitHeight: Math.round(iconSize)
   width: implicitWidth
   height: implicitHeight
 
@@ -49,10 +47,12 @@ Item {
     id: fallbackText
     visible: !root.hasIcon
     anchors.centerIn: parent
+    textFormat: Text.PlainText
+    renderType: Text.NativeRendering
     text: Model.shortProviderCode(root.provider, root.providerName)
     color: root.color
     font.family: root.fontFamily
-    font.pixelSize: Math.max(9, Math.round(root.iconSize * 0.78))
-    font.weight: Font.DemiBold
+    font.pixelSize: Style.font.caption
+    font.weight: Font.Normal
   }
 }

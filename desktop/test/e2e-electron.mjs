@@ -264,18 +264,21 @@ try {
   assert.ok(!barBeforeRaw.includes("cora_session"), "bar-state.json must never contain session cookies");
   const barBefore = JSON.parse(barBeforeRaw);
   assert.equal(barBefore.running, true);
-  assert.equal(barBefore.barGroups.length, 1);
-  assert.equal(barBefore.barGroups[0].provider, "claude");
-  assert.equal(barBefore.barGroups[0].items[0].lines.length, 2);
+  assert.equal(barBefore.barGroups.length, 0, "unpinned default shows only Cora mark, no unrequested quotas in bar");
+  assert.equal(barBefore.spaces[0].quotas.length, 1);
   assert.equal(barBefore.spaces[0].hasExplicitPins, false);
   await mainWin.click(".pin-btn");
   await mainWin.waitForSelector(".pin-btn.pinned", { timeout: 5000 });
   const barAfterPin = JSON.parse(readFileSync(barStateFile, "utf8"));
   assert.equal(barAfterPin.spaces[0].hasExplicitPins, true, "pinning quota updates bar-state.json immediately");
+  assert.equal(barAfterPin.barGroups.length, 1, "pinned quota appears in barGroups");
+  assert.equal(barAfterPin.barGroups[0].provider, "claude");
   assert.equal(barAfterPin.spaces[0].quotas[0].pinned, true);
-  // Unpin back to show-all default
+  // Unpin back to clean bar
   await mainWin.click(".pin-btn.pinned");
   await mainWin.waitForFunction(() => document.querySelectorAll(".pin-btn.pinned").length === 0, { timeout: 5000 });
+  const barAfterUnpin = JSON.parse(readFileSync(barStateFile, "utf8"));
+  assert.equal(barAfterUnpin.barGroups.length, 0, "unpinning clears quota from barGroups");
   note("Omarchy bar-state.json live snapshot and quota pin toggle verified");
   assert.ok(liveText.includes("Ada"), "Ada appears in Live view");
   assert.ok(!liveText.includes("BobPrivate"), "Bob's private agent never appears");
