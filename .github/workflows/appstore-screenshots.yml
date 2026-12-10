@@ -71,11 +71,30 @@ jobs:
               local name="$1"; shift
               echo "Capturing ${TARGET_DEVICE}/${lang}/${name}.png ..."
               xcrun simctl terminate "$UDID" space.usecora.ios 2>/dev/null || true
+              sleep 1
               env SIMCTL_CHILD_CORA_DEMO=1 SIMCTL_CHILD_CORA_DEMO_LOCALE="$lang" "$@" \
                 xcrun simctl launch "$UDID" space.usecora.ios \
                 -AppleLanguages "($lang)" -AppleLocale "$locale"
-              sleep 4
-              xcrun simctl io "$UDID" screenshot "$outdir/$name.png"
+              sleep 6
+              local attempt=0
+              while [ "$attempt" -lt 8 ]; do
+                xcrun simctl io "$UDID" screenshot "$outdir/$name.png" >/dev/null
+                local bytes
+                bytes=$(stat -f%z "$outdir/$name.png")
+                if [ "$bytes" -gt 120000 ]; then
+                  # Wait for NavigationStack push/fade transition to settle, then retake clean frame
+                  sleep 2
+                  xcrun simctl io "$UDID" screenshot "$outdir/$name.png" >/dev/null
+                  bytes=$(stat -f%z "$outdir/$name.png")
+                  echo "  captured $name.png (${bytes} bytes) on attempt $((attempt + 1))"
+                  return 0
+                fi
+                attempt=$((attempt + 1))
+                echo "  retry $attempt for $name.png (blank/launch frame: ${bytes} bytes)..."
+                sleep 3
+              done
+              echo "ERROR: $name.png remained blank after retries" >&2
+              return 1
             }
 
             shot 01-agents SIMCTL_CHILD_CORA_DEMO_TAB=agents SIMCTL_CHILD_CORA_DEMO_QUESTIONS=1
@@ -128,7 +147,10 @@ jobs:
                   }
                   CGImageDestinationAddImage(dest, opaque, nil)
                   precondition(CGImageDestinationFinalize(dest), "Finalize failed for \(file.path)")
-                  print("OK \(device)/\(lang)/\(file.lastPathComponent): \(dim) opaque RGB")
+                  let attrs = try fm.attributesOfItem(atPath: file.path)
+                  let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+                  precondition(size > 110_000, "\(file.path) looks blank (\(size) bytes)")
+                  print("OK \(device)/\(lang)/\(file.lastPathComponent): \(dim) opaque RGB (\(size) bytes)")
                   count += 1
               }
           }
