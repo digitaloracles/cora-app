@@ -469,7 +469,7 @@ final class LocalSpaceController: ObservableObject {
     /// The PATH of the person's login shell, where their CLIs are; the usual folders when the shell does not answer.
     nonisolated static func loginPath() -> [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let usual = ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin", home + "/.claude/local", home + "/.npm-global/bin", home + "/.bun/bin"]
+        let usual = ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin", home + "/.antigravity/antigravity/bin", home + "/.claude/local", home + "/.npm-global/bin", home + "/.bun/bin"]
         let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? "/bin/zsh"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
@@ -565,7 +565,8 @@ final class LocalSpaceController: ObservableObject {
     /// The LaunchAgent this copy of the app wants: its build, and the login shell PATH where the person's CLIs are.
     private func launchAgent() async throws -> Data {
         let userPath = await Task.detached { Self.loginPath() }.value
-        return try space.launchAgent(node: Self.node, main: Self.main, tools: Self.tools, userPath: userPath, build: Self.build)
+        let npm = FileManager.default.fileExists(atPath: Self.npm.path) ? Self.npm : nil
+        return try space.launchAgent(node: Self.node, main: Self.main, tools: Self.tools, npm: npm, userPath: userPath, build: Self.build)
     }
 
     static var build: String {
