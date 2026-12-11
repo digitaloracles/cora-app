@@ -218,14 +218,18 @@ public struct LocalSpace: Sendable {
         return dirs.joined(separator: ":")
     }
 
-    public func serverEnvironment(tools: URL? = nil, userPath: [String] = []) -> [String: String] {
+    public func serverEnvironment(tools: URL? = nil, npm: URL? = nil, userPath: [String] = []) -> [String: String] {
         var values = [
             "CORA_HOME": home.path,
+            "CORA_HARNESS_PREFIX": harness.path,
             "CORA_LISTEN_HOST": "127.0.0.1",
             "PORT": String(LocalSpace.port),
             "CORA_INSECURE_COOKIES": "1",
             "PATH": serverPath(tools: tools, userPath: userPath),
         ]
+        if let npm {
+            values["CORA_NPM_CLI"] = npm.path
+        }
         // The agents' computers: containers in the VM, reached with the app's Docker client on the VM's socket.
         if let tools {
             values["CORA_DOCKER"] = tools.appendingPathComponent("docker").path
@@ -239,8 +243,8 @@ public struct LocalSpace: Sendable {
 
     /// The LaunchAgent: started at login, restarted if it stops, logs in the space's folder.
     /// `build` is the app's own: a new app writes a different LaunchAgent, so the server restarts on its code and PATH.
-    public func launchAgent(node: URL, main: URL, tools: URL? = nil, userPath: [String] = [], build: String = "") throws -> Data {
-        var environment = serverEnvironment(tools: tools, userPath: userPath)
+    public func launchAgent(node: URL, main: URL, tools: URL? = nil, npm: URL? = nil, userPath: [String] = [], build: String = "") throws -> Data {
+        var environment = serverEnvironment(tools: tools, npm: npm, userPath: userPath)
         if !build.isEmpty { environment["CORA_APP_BUILD"] = build }
         let plist: [String: Any] = [
             "Label": LocalSpace.label,

@@ -488,7 +488,21 @@ import Testing
         let space = LocalSpace(root: URL(fileURLWithPath: "/tmp/cora-local"))
         let env = space.serverEnvironment()
         #expect(env["CORA_DSH_BIN"] == nil, "dsh is found on the PATH, wherever it is installed")
+        #expect(env["CORA_HARNESS_PREFIX"] == "/tmp/cora-local/harness", "panel harness installs land in the space's own prefix")
+        #expect(env["CORA_NPM_CLI"] == nil)
         #expect(env["PATH"]?.hasPrefix("/tmp/cora-local/bin:/tmp/cora-local/harness/bin:") == true, "the space's own engines come first")
+        let npm = URL(fileURLWithPath: "/Applications/Cora.app/Contents/Resources/cora-npm/bin/npm-cli.js")
+        let withNpm = space.serverEnvironment(npm: npm)
+        #expect(withNpm["CORA_NPM_CLI"] == npm.path, "bundled npm reaches the server even on a Mac without system npm")
+        let plistData = try space.launchAgent(
+            node: URL(fileURLWithPath: "/Applications/Cora.app/Contents/MacOS/cora-node"),
+            main: URL(fileURLWithPath: "/Applications/Cora.app/Contents/Resources/cora-server/src/main.js"),
+            npm: npm
+        )
+        let plist = try #require(try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
+        let plistEnv = try #require(plist["EnvironmentVariables"] as? [String: String])
+        #expect(plistEnv["CORA_HARNESS_PREFIX"] == "/tmp/cora-local/harness")
+        #expect(plistEnv["CORA_NPM_CLI"] == npm.path)
     }
 
     @Test func secretsAreFreshAndHoldNoModelKey() {
