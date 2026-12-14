@@ -27,6 +27,19 @@ enum LinkOpening {
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 }
 
+/// Only the panel's own main frame can request an external sign-in. Side tabs share its configuration.
+@MainActor
+private final class AuthorizationBrowser: NSObject, WKScriptMessageHandler {
+    weak var panel: WKWebView?
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let panel, message.webView === panel, message.frameInfo.isMainFrame,
+              let address = message.body as? String, let url = URL(string: address),
+              PanelLink.browserDestination(url, from: panel.url) else { return }
+        NSWorkspace.shared.open(url)
+    }
+}
+
 /// The panel in a browser of the app's own: one web view, its history and its sign-in kept between launches.
 @MainActor
 final class PanelBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
@@ -47,8 +60,11 @@ final class PanelBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     override init() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        let authorization = AuthorizationBrowser()
+        configuration.userContentController.add(authorization, name: "coraAuthorization")
         web = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        authorization.panel = web
         // Sign-in pages (Google among them) refuse browsers they do not recognize.
         web.customUserAgent = LinkOpening.userAgent
         web.navigationDelegate = self
@@ -80,11 +96,11 @@ final class PanelBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         decisionHandler(.allow)
     }
 
-    /// Links that open a new tab: beside the panel, in a web view of the same session, unless the person chose their browser.
+    /// Open sign-in links in the system browser and keep ordinary tabs in the chosen browser.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         let url = action.request.url
         let scheme = url?.scheme?.lowercased() ?? "about"
-        guard ["http", "https", "about"].contains(scheme), LinkOpening.inApp else {
+        guard ["http", "https", "about"].contains(scheme), PanelLink.opensInApp(url, preference: LinkOpening.inApp) else {
             if let url, scheme != "about" { NSWorkspace.shared.open(url) }
             return nil
         }
@@ -291,7 +307,10 @@ final class SideBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUID
 
     /// A new tab from this page is a tab of its own beside it.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = action.request.url { onNewTab(url) }
+        if let url = action.request.url {
+            if PanelLink.opensInApp(url, preference: true) { onNewTab(url) }
+            else { NSWorkspace.shared.open(url) }
+        }
         return nil
     }
 
