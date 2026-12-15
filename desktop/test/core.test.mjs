@@ -972,6 +972,17 @@ test("Linux extracted AppImage self-update (FUSE-less): detects dir, extracts, s
     );
     chmodSync(fakeAppImage, 0o755);
 
+    const crossExec = process.platform === "linux" ? undefined : async (_file, args, opts) => {
+      assert.deepEqual(args, ["--appimage-extract"]);
+      const sq = join(opts.cwd, "squashfs-root");
+      mkdirSync(join(sq, "resources"), { recursive: true });
+      mkdirSync(join(sq, "usr", "share", "icons", "hicolor", "1024x1024", "apps"), { recursive: true });
+      writeFileSync(join(sq, "cora"), "NEW_BINARY");
+      writeFileSync(join(sq, "resources", "app.asar"), "NEW_ASAR");
+      writeFileSync(join(sq, "usr", "share", "icons", "hicolor", "1024x1024", "apps", "cora.png"), "NEW_ICON");
+      return { stdout: "", stderr: "" };
+    };
+
     // 1. Dry-run swaps atomically and syncs desktop/icons immediately
     const dryRes = await installVerifiedUpdateAsync({
       filePath: fakeAppImage,
@@ -980,6 +991,7 @@ test("Linux extracted AppImage self-update (FUSE-less): detects dir, extracts, s
       execPath,
       version: "0.5.5",
       homeDir: fakeHome,
+      ...(crossExec ? { execFileImpl: crossExec } : {}),
       dryRun: true,
     });
     assert.equal(dryRes.installed, true);
@@ -1002,6 +1014,7 @@ test("Linux extracted AppImage self-update (FUSE-less): detects dir, extracts, s
       pid: 987654,
       version: "0.5.6",
       homeDir: fakeHome,
+      ...(crossExec ? { execFileImpl: crossExec } : {}),
       dryRun: false,
       spawnImpl: (cmd, args, opts) => {
         spawned.push({ cmd, args, opts });
@@ -1021,6 +1034,7 @@ test("Linux extracted AppImage self-update (FUSE-less): detects dir, extracts, s
     assert.equal(spawned[0].opts.env.CORA_MODE, undefined);
 
     // 3. Real execution of LINUX_RELAUNCH_SCRIPT waits until old PID exits before swapping and relaunching
+    if (process.platform === "linux") {
     const swapFrom = join(work, "swap-from");
     const swapTo = join(work, "swap-to");
     const backupDir = join(work, "swap-backup");
@@ -1052,6 +1066,8 @@ test("Linux extracted AppImage self-update (FUSE-less): detects dir, extracts, s
     assert.equal(existsSync(backupDir), false);
     assert.equal(existsSync(cleanupDir), false);
     assert.equal(existsSync(cleanupFile), false);
+
+    }
 
     // 4. FUSE APPIMAGE mode also waits on old PID instead of racing SingleInstanceLock
     const appImageTarget = join(work, "Installed.AppImage");
