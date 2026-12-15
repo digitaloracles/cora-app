@@ -266,8 +266,14 @@ try {
   console.log("[local-e2e] Older-space auto-upgrade on packaged app launch PASS");
 
   // 8. Stop local space via Stop button in the UI and confirm /healthz goes down
-  const win2 = electronApp2.windows()[0];
-  await win2.waitForSelector("#local-stop-btn", { timeout: 10000 });
+  let win2 = null;
+  for (let i = 0; i < 40; i += 1) {
+    win2 = electronApp2.windows().find((w) => w.url().includes("window.html")) || null;
+    if (win2) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.ok(win2, "relaunched window.html found");
+  await win2.waitForSelector("#local-stop-btn", { timeout: 30000 });
   await win2.click("#local-stop-btn");
   await win2.waitForFunction(
     () => (document.getElementById("local-status-value")?.textContent || "").includes("Configured (stopped)"),
