@@ -8,9 +8,15 @@ contextBridge.exposeInMainWorld("coraDesktop", {
     return () => ipcRenderer.removeListener("cora:state", wrapped);
   },
   setMode: (mode) => ipcRenderer.invoke("cora:set-mode", mode),
+  setOverlayOpen: (open) => ipcRenderer.invoke("cora:set-overlay-open", Boolean(open)),
   reportLayoutBounds: (bounds) => ipcRenderer.send("cora:layout-bounds", bounds),
   selectSpace: (server) => ipcRenderer.invoke("cora:select-space", server),
+  selectLocalSpace: () => ipcRenderer.invoke("cora:select-local-space"),
   refreshSpace: (server) => ipcRenderer.invoke("cora:refresh-space", server),
+  panelBack: () => ipcRenderer.invoke("cora:panel-back"),
+  panelForward: () => ipcRenderer.invoke("cora:panel-forward"),
+  panelReload: () => ipcRenderer.invoke("cora:panel-reload"),
+  panelOpenExternal: () => ipcRenderer.invoke("cora:panel-open-external"),
   togglePin: (server, accountId) => ipcRenderer.invoke("cora:toggle-pin", { server, accountId }),
   startPairing: (address) => ipcRenderer.invoke("cora:start-pairing", address),
   cancelPairing: () => ipcRenderer.invoke("cora:cancel-pairing"),
@@ -38,5 +44,7 @@ contextBridge.exposeInMainWorld("coraDesktop", {
   localSpaceCreate: () => ipcRenderer.invoke("cora:local-create"),
   localSpaceStop: () => ipcRenderer.invoke("cora:local-stop"),
   localSpaceOpen: () => ipcRenderer.invoke("cora:local-open"),
+  localSpaceOpenExternal: () => ipcRenderer.invoke("cora:local-open-external"),
+  localWizardReset: () => ipcRenderer.invoke("cora:local-wizard-reset"),
   quitApp: () => ipcRenderer.invoke("cora:quit"),
 });

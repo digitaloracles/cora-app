@@ -77,6 +77,10 @@ Panel {
     Quickshell.execDetached(args)
   }
 
+  function installUpdate() {
+    Quickshell.execDetached([coraCommand(), "--cora-install-update"])
+  }
+
   function refreshCora() {
     stateFile.reread()
     root.nowMs = Date.now()
@@ -478,7 +482,7 @@ Panel {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
-                  root.launchCora(root.hasSpaces ? "panel" : "connect")
+                  root.launchCora(root.cora.running ? "panel" : "")
                   root.close()
                 }
               }
@@ -486,6 +490,88 @@ Panel {
           }
 
           PanelSeparator { foreground: root.foreground }
+
+          // ---- Update banner -------------------------------------------------
+          Rectangle {
+            visible: root.cora.running && Boolean(root.cora.update && root.cora.update.available)
+            width: parent.width
+            implicitHeight: updateRow.implicitHeight + Style.space(14)
+            radius: Style.space(8)
+            color: Qt.rgba(0.04, 0.52, 1.0, 0.12)
+            border.width: 1
+            border.color: Qt.rgba(0.04, 0.52, 1.0, 0.30)
+
+            RowLayout {
+              id: updateRow
+              anchors.fill: parent
+              anchors.margins: Style.space(7)
+              spacing: Style.space(8)
+
+              Column {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Text {
+                  textFormat: Text.PlainText
+                  renderType: Text.NativeRendering
+                  text: root.cora.update ? ("Cora " + root.cora.update.version + " available") : ""
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.weight: Font.DemiBold
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  renderType: Text.NativeRendering
+                  text: {
+                    var u = root.cora.update
+                    if (!u) return ""
+                    if (u.stage === "downloading") return u.percent > 0 ? ("Downloading " + u.percent + "%…") : "Downloading…"
+                    if (u.stage === "verifying") return "Verifying SHA-256…"
+                    if (u.stage === "installing") return "Installing update…"
+                    if (u.stage === "error") return u.error || "Update failed"
+                    return "You have " + (root.cora.appVersion || "an older version")
+                  }
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.micro
+                  elide: Text.ElideRight
+                  width: parent.width
+                }
+              }
+
+              Rectangle {
+                implicitWidth: updBtnLbl.implicitWidth + Style.space(12)
+                implicitHeight: Style.space(22)
+                radius: Style.space(6)
+                color: updMouse.containsMouse ? "#0070e0" : "#0a84ff"
+
+                Text {
+                  id: updBtnLbl
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  renderType: Text.NativeRendering
+                  text: (root.cora.update && root.cora.update.stage === "error") ? "Retry" : "Update"
+                  color: "#ffffff"
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.micro
+                  font.weight: Font.DemiBold
+                }
+
+                MouseArea {
+                  id: updMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.installUpdate()
+                    root.close()
+                  }
+                }
+              }
+            }
+          }
 
           // ---- Not running / empty states -----------------------------------
           Text {

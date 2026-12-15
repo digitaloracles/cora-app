@@ -23,6 +23,8 @@ import { basename, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
+import { exchangePairing } from "./client.mjs";
+import { newState, panelChallenge, parseConnectLink, parseSessionCookie } from "./pairing.mjs";
 import { parseSha256Sums } from "./updates.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -998,162 +1000,321 @@ export class LocalSpaceManager {
     throw new Error(`Local Cora server did not answer /healthz on 127.0.0.1:${port} within ${Math.round(timeoutMs / 1000)} s${tail ? `:\n${tail}` : ""}`);
   }
 
+  port() {
+    const envObj = this.readEnv();
+    return Number(envObj.PORT) || Number(this.env.CORA_LOCAL_PORT) || LOCAL_PORT;
+  }
+
+  localServerOrigin(port = null) {
+    return `http://127.0.0.1:${Number(port) || this.port()}`;
+  }
+
+  /** Signs into the local Cora space using its generated admin password and returns the session cookie. */
+  async signIn({ port = null } = {}) {
+    const envObj = this.readEnv();
+    const activePort = Number(port) || Number(envObj.PORT) || Number(this.env.CORA_LOCAL_PORT) || LOCAL_PORT;
+    const origin = `http://127.0.0.1:${activePort}`;
+    const password = String(envObj.CORA_ADMIN_PASSWORD || "");
+    if (!password) throw new Error("Local space password is missing from env");
+    const response = await this.fetchImpl(`${origin}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Cora": "1" },
+      body: JSON.stringify({ password }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) {
+      let msg = `HTTP ${response.status}`;
+      try { msg = (await response.json()).error || msg; } catch {}
+      throw new Error(`Local panel sign-in failed: ${msg}`);
+    }
+    const setCookie = typeof response.headers?.getSetCookie === "function"
+      ? response.headers.getSetCookie()
+      : (response.headers?.get?.("set-cookie") ? [response.headers.get("set-cookie")] : []);
+    const sessionCookie = parseSessionCookie(setCookie, origin);
+    if (!sessionCookie || !sessionCookie.value) {
+      throw new Error("Local panel sign-in returned no session cookie");
+    }
+    const cookieHeader = `${sessionCookie.name}=${sessionCookie.value}`;
+    return { origin, port: activePort, sessionCookie, cookieHeader };
+  }
+
+  /** Signs into the local space, creates an owner pairing link, and exchanges it for an app token + panel session cookie. */
+  async pairApp({ port = null, deviceName = "Desktop", platform = this.platform } = {}) {
+    const login = await this.signIn({ port });
+    const state = newState();
+    const verifier = newState();
+    const challenge = panelChallenge(verifier);
+    const pairRes = await this.fetchImpl(`${login.origin}/api/app/pairings`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Cora": "1",
+        Cookie: login.cookieHeader,
+      },
+      body: JSON.stringify({ state, panelChallenge: challenge }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!pairRes.ok) {
+      let msg = `HTTP ${pairRes.status}`;
+      try { msg = (await pairRes.json()).error || msg; } catch {}
+      throw new Error(`Could not pair local space: ${msg}`);
+    }
+    const pairJson = await pairRes.json();
+    if (!pairJson?.link) throw new Error("Local space returned no pairing link");
+    const link = parseConnectLink(pairJson.link);
+    const exchanged = await exchangePairing(link, {
+      deviceName,
+      platform,
+      panelVerifier: verifier,
+      fetchImpl: this.fetchImpl,
+    });
+    return {
+      server: login.origin,
+      port: login.port,
+      paired: exchanged.paired,
+      sessionCookie: exchanged.sessionCookie || login.sessionCookie,
+    };
+  }
+
   /** Creates/upgrades and starts the Local Space end-to-end from the app (Linux native or Windows WSL2). */
-  async createAndStart({ onProgress = () => {}, startBrain = true, ensureBox = true, port, brainPort } = {}) {
+  async createAndStart({ onProgress = () => {}, onStep = () => {}, startBrain = true, ensureBox = true, port, brainPort } = {}) {
+    const step = (id, status, extra = {}) => {
+      try { onStep({ id, status, ...extra }); } catch {}
+    };
     const requestedPort = port || Number(this.env.CORA_LOCAL_PORT) || LOCAL_PORT;
     const requestedBrainPort = brainPort || Number(this.env.CORA_BRAIN_PORT) || BRAIN_PORT;
 
+    step("folder", "running", { activity: this.root });
     let created = false;
     let upgraded = false;
     let envObj;
-    if (!this.exists()) {
-      onProgress("Creating local space configuration…");
-      const generated = ensureSpaceEnv({}, { homeDir: this.homeDir, port: requestedPort, brainPort: requestedBrainPort });
-      envObj = generated.env;
-      this.writeEnv(envObj);
-      created = true;
-    } else {
-      const existing = this.readEnv();
-      const updated = ensureSpaceEnv(existing, { homeDir: this.homeDir, port: requestedPort, brainPort: requestedBrainPort });
-      envObj = updated.env;
-      if (updated.added.length > 0) {
+    let activePort = requestedPort;
+    let activeBrainPort = requestedBrainPort;
+    let serverSrc = "";
+    try {
+      if (!this.exists()) {
+        onProgress("Creating local space configuration…");
+        const generated = ensureSpaceEnv({}, { homeDir: this.homeDir, port: requestedPort, brainPort: requestedBrainPort });
+        envObj = generated.env;
         this.writeEnv(envObj);
-        upgraded = true;
+        created = true;
+      } else {
+        const existing = this.readEnv();
+        const updated = ensureSpaceEnv(existing, { homeDir: this.homeDir, port: requestedPort, brainPort: requestedBrainPort });
+        envObj = updated.env;
+        if (updated.added.length > 0) {
+          this.writeEnv(envObj);
+          upgraded = true;
+        }
       }
+      activePort = Number(envObj.PORT) || requestedPort;
+      activeBrainPort = parseBrainAccess(envObj.BRAIN_DATABASE_URL || "")?.port || requestedBrainPort;
+      serverSrc = await this.ensureServerAvailable((msg) => {
+        onProgress(msg);
+        step("folder", "running", { activity: msg });
+      });
+      step("folder", "done", { activity: this.root });
+    } catch (err) {
+      step("folder", "failed", { error: err.message || String(err) });
+      throw err;
     }
 
-    const activePort = Number(envObj.PORT) || requestedPort;
-    const activeBrainPort = parseBrainAccess(envObj.BRAIN_DATABASE_URL || "")?.port || requestedBrainPort;
-    const serverSrc = await this.ensureServerAvailable(onProgress);
-
     if (this.platform === "win32") {
-      onProgress("Checking WSL2…");
-      const wsl = await checkWslStatus(this.exec, this.platform, { probeDistro: false });
-      if (!wsl.ready) {
-        throw new Error('WSL2 is not enabled on this Windows PC. Run "wsl --install" in an elevated PowerShell, reboot, then click Create local space again.');
-      }
-
+      step("wsl", "running", { activity: "Checking WSL2…" });
       let targetDistro = "";
       let importedDistro = false;
-      if (wsl.hasCoraDistro) {
-        targetDistro = WSL_DISTRO;
-      } else if (this.env.CORA_WSL_DISTRO && wsl.distros.includes(this.env.CORA_WSL_DISTRO)) {
-        targetDistro = this.env.CORA_WSL_DISTRO;
-      } else {
-        let rootfsPath = this.env.CORA_WSL_ROOTFS && existsSync(this.env.CORA_WSL_ROOTFS) ? this.env.CORA_WSL_ROOTFS : "";
-        if (!rootfsPath) {
-          const downloaded = await downloadVerifiedWslRootfs({
-            destDir: join(this.root, "wsl-cache"),
-            arch: process.arch,
-            baseUrl: this.env.CORA_WSL_ROOTFS_BASE || WSL_UBUNTU_ROOTFS_BASE,
-            fetchImpl: this.fetchImpl,
-            onProgress,
-          });
-          rootfsPath = downloaded.filePath;
+      try {
+        onProgress("Checking WSL2…");
+        const wsl = await checkWslStatus(this.exec, this.platform, { probeDistro: false });
+        if (!wsl.ready) {
+          throw new Error('WSL2 is not enabled on this Windows PC. Run "wsl --install" in an elevated PowerShell, reboot, then click Create local space again.');
         }
-        onProgress(`Importing dedicated WSL2 distribution ${WSL_DISTRO}…`);
-        const wslDir = join(this.root, "wsl");
-        mkdirSync(wslDir, { recursive: true });
-        await this.exec("wsl.exe", ["--import", WSL_DISTRO, wslDir, rootfsPath, "--version", "2"], { timeout: 300000 });
-        targetDistro = WSL_DISTRO;
-        importedDistro = true;
+
+        if (wsl.hasCoraDistro) {
+          targetDistro = WSL_DISTRO;
+        } else if (this.env.CORA_WSL_DISTRO && wsl.distros.includes(this.env.CORA_WSL_DISTRO)) {
+          targetDistro = this.env.CORA_WSL_DISTRO;
+        } else {
+          let rootfsPath = this.env.CORA_WSL_ROOTFS && existsSync(this.env.CORA_WSL_ROOTFS) ? this.env.CORA_WSL_ROOTFS : "";
+          if (!rootfsPath) {
+            const downloaded = await downloadVerifiedWslRootfs({
+              destDir: join(this.root, "wsl-cache"),
+              arch: process.arch,
+              baseUrl: this.env.CORA_WSL_ROOTFS_BASE || WSL_UBUNTU_ROOTFS_BASE,
+              fetchImpl: this.fetchImpl,
+              onProgress: (msg) => {
+                onProgress(msg);
+                step("wsl", "running", { activity: msg });
+              },
+            });
+            rootfsPath = downloaded.filePath;
+          }
+          onProgress(`Importing dedicated WSL2 distribution ${WSL_DISTRO}…`);
+          step("wsl", "running", { activity: `Importing ${WSL_DISTRO}…` });
+          const wslDir = join(this.root, "wsl");
+          mkdirSync(wslDir, { recursive: true });
+          await this.exec("wsl.exe", ["--import", WSL_DISTRO, wslDir, rootfsPath, "--version", "2"], { timeout: 300000 });
+          targetDistro = WSL_DISTRO;
+          importedDistro = true;
+        }
+        step("wsl", "done", { activity: targetDistro });
+      } catch (err) {
+        step("wsl", "failed", { error: err.message || String(err) });
+        throw err;
       }
 
-      const wslServerDir = windowsPathToWslPath(serverSrc);
-      const wslEnvFile = windowsPathToWslPath(this.envFile);
-      const scriptContent = wslBootstrapScript({
-        serverDir: wslServerDir,
-        envFileWsl: wslEnvFile,
-        port: activePort,
-        brainPort: activeBrainPort,
-        nodeDistBase: this.env.CORA_WSL_NODE_DIST_BASE || NODE_LINUX_DIST_BASE,
-        skipDockerInstall: this.env.CORA_SKIP_WSL_DOCKER_INSTALL === "1",
-        skipBrainDocker: !startBrain || this.env.CORA_SKIP_BRAIN_DOCKER === "1",
-        skipBoxBuild: !ensureBox || this.env.CORA_SKIP_BOX_BUILD === "1",
-      });
-      writeFileSync(this.wslScriptPath, scriptContent.replace(/\r\n/g, "\n"), "utf8");
-      const wslScript = windowsPathToWslPath(this.wslScriptPath);
+      step("server", "running", { activity: `Bootstrapping Node 22 & Cora in ${targetDistro}…` });
+      try {
+        const wslServerDir = windowsPathToWslPath(serverSrc);
+        const wslEnvFile = windowsPathToWslPath(this.envFile);
+        const scriptContent = wslBootstrapScript({
+          serverDir: wslServerDir,
+          envFileWsl: wslEnvFile,
+          port: activePort,
+          brainPort: activeBrainPort,
+          nodeDistBase: this.env.CORA_WSL_NODE_DIST_BASE || NODE_LINUX_DIST_BASE,
+          skipDockerInstall: this.env.CORA_SKIP_WSL_DOCKER_INSTALL === "1",
+          skipBrainDocker: !startBrain || this.env.CORA_SKIP_BRAIN_DOCKER === "1",
+          skipBoxBuild: !ensureBox || this.env.CORA_SKIP_BOX_BUILD === "1",
+        });
+        writeFileSync(this.wslScriptPath, scriptContent.replace(/\r\n/g, "\n"), "utf8");
+        const wslScript = windowsPathToWslPath(this.wslScriptPath);
 
-      onProgress(`Bootstrapping Node 22 & starting Cora inside WSL2 (${targetDistro})…`);
-      mkdirSync(this.root, { recursive: true, mode: 0o700 });
-      const logFd = openSync(this.logFile, "a", 0o600);
-      const wslArgs = ["-d", targetDistro, "--", "bash", wslScript];
-      const child = this.spawnImpl("wsl.exe", wslArgs, {
-        detached: true,
-        windowsHide: true,
-        stdio: ["ignore", logFd, logFd],
-      });
-      child?.unref?.();
-      closeSync(logFd);
-      if (child?.pid) writeFileSync(this.pidFile, `${child.pid}\n`, { mode: 0o600 });
+        onProgress(`Bootstrapping Node 22 & starting Cora inside WSL2 (${targetDistro})…`);
+        mkdirSync(this.root, { recursive: true, mode: 0o700 });
+        const logFd = openSync(this.logFile, "a", 0o600);
+        const wslArgs = ["-d", targetDistro, "--", "bash", wslScript];
+        const child = this.spawnImpl("wsl.exe", wslArgs, {
+          detached: true,
+          windowsHide: true,
+          stdio: ["ignore", logFd, logFd],
+        });
+        child?.unref?.();
+        closeSync(logFd);
+        if (child?.pid) writeFileSync(this.pidFile, `${child.pid}\n`, { mode: 0o600 });
 
-      const timeoutMs = Number(this.env.CORA_WSL_START_TIMEOUT_MS) || 180000;
-      onProgress(`Waiting for 127.0.0.1:${activePort}/healthz…`);
-      const health = await this.waitForHealth(activePort, timeoutMs);
-      return {
-        ok: true,
-        created,
-        upgraded,
-        importedDistro,
-        running: true,
-        port: activePort,
-        serverSrc,
-        distro: targetDistro,
-        bootstrapScriptPath: this.wslScriptPath,
-        pid: child?.pid || null,
-        health,
-      };
+        const timeoutMs = Number(this.env.CORA_WSL_START_TIMEOUT_MS) || 180000;
+        onProgress(`Waiting for 127.0.0.1:${activePort}/healthz…`);
+        step("server", "running", { activity: `Waiting for 127.0.0.1:${activePort}/healthz…` });
+        const health = await this.waitForHealth(activePort, timeoutMs);
+        step("server", "done", { activity: `127.0.0.1:${activePort}` });
+        return {
+          ok: true,
+          created,
+          upgraded,
+          importedDistro,
+          running: true,
+          port: activePort,
+          serverSrc,
+          distro: targetDistro,
+          bootstrapScriptPath: this.wslScriptPath,
+          pid: child?.pid || null,
+          health,
+        };
+      } catch (err) {
+        step("server", "failed", { error: err.message || String(err) });
+        throw err;
+      }
     }
 
     // Linux native Local Space (no VM)
-    const engines = await detectInstalledEngines(this.exec, this.platform);
-    const harnesses = this.prepareHarnesses(engines);
+    step("engines", "running", { activity: "Detecting agent CLIs…" });
+    let harnesses;
+    try {
+      const engines = await detectInstalledEngines(this.exec, this.platform);
+      harnesses = this.prepareHarnesses(engines);
+      step("engines", "done", { activity: harnesses.linked.length ? harnesses.linked.join(", ") : "none linked" });
+    } catch (err) {
+      step("engines", "failed", { error: err.message || String(err) });
+      throw err;
+    }
 
     let brain = { skipped: true };
     if (startBrain) {
+      step("brain", "running", { activity: "Checking Docker & cora-brain-db…" });
       onProgress("Starting pgvector Brain database (cora-brain-db)…");
-      brain = await this.ensureBrainContainer(envObj);
+      try {
+        brain = await this.ensureBrainContainer(envObj);
+        if (brain?.skipped) {
+          step("brain", "skipped", { note: brain.reason || "Docker unavailable" });
+        } else {
+          step("brain", "done", { activity: `pgvector on 127.0.0.1:${brain.port || activeBrainPort}` });
+        }
+      } catch (err) {
+        step("brain", "failed", { error: err.message || String(err) });
+        throw err;
+      }
+    } else {
+      step("brain", "skipped", { note: "Skipped" });
     }
 
     const { dir: runtimeServerSrc } = this.preparePersistentServerDir(serverSrc);
 
     let box = { skipped: true };
     if (ensureBox) {
+      step("box", "running", { activity: "Checking cora-box image…" });
       onProgress("Checking agent container image (cora-box)…");
-      box = await this.ensureBoxImage({ serverSrc: runtimeServerSrc, onProgress });
+      try {
+        box = await this.ensureBoxImage({
+          serverSrc: runtimeServerSrc,
+          onProgress: (msg) => {
+            onProgress(msg);
+            step("box", "running", { activity: msg });
+          },
+        });
+        if (box?.skipped) {
+          step("box", "skipped", { note: box.reason || "Docker unavailable" });
+        } else {
+          step("box", "done", { activity: box.hash ? `cora-box (${box.hash})` : "cora-box ready" });
+        }
+      } catch (err) {
+        step("box", "failed", { error: err.message || String(err) });
+        throw err;
+      }
+    } else {
+      step("box", "skipped", { note: "Skipped" });
     }
 
-    onProgress("Installing cora-local.service…");
-    const nodeCmd = this.nodeBin
-      ? { command: this.nodeBin, envExtra: {} }
-      : await resolveNodeCommand({ exec: this.exec, platform: this.platform });
-    const unit = await this.installSystemdUnit({ serverSrc: runtimeServerSrc, start: true, nodeCmd });
+    step("server", "running", { activity: "Installing cora-local.service…" });
+    try {
+      onProgress("Installing cora-local.service…");
+      const nodeCmd = this.nodeBin
+        ? { command: this.nodeBin, envExtra: {} }
+        : await resolveNodeCommand({ exec: this.exec, platform: this.platform });
+      const unit = await this.installSystemdUnit({ serverSrc: runtimeServerSrc, start: true, nodeCmd });
 
-    let pid = null;
-    const alreadyHealthy = await this.probeHealth(activePort);
-    if (!alreadyHealthy && !unit.active) {
-      onProgress("Starting persistent local Cora server…");
-      const started = await this.startDetachedServer({ serverSrc: runtimeServerSrc, envObj, nodeCmd });
-      pid = started.pid;
+      let pid = null;
+      const alreadyHealthy = await this.probeHealth(activePort);
+      if (!alreadyHealthy && !unit.active) {
+        onProgress("Starting persistent local Cora server…");
+        step("server", "running", { activity: "Starting persistent local server…" });
+        const started = await this.startDetachedServer({ serverSrc: runtimeServerSrc, envObj, nodeCmd });
+        pid = started.pid;
+      }
+
+      onProgress(`Waiting for 127.0.0.1:${activePort}/healthz…`);
+      step("server", "running", { activity: `Waiting for 127.0.0.1:${activePort}/healthz…` });
+      const health = await this.waitForHealth(activePort, 30000);
+      step("server", "done", { activity: `127.0.0.1:${activePort}` });
+      return {
+        ok: true,
+        created,
+        upgraded,
+        running: true,
+        port: activePort,
+        serverSrc: runtimeServerSrc,
+        unitPath: unit.unitPath,
+        systemdActive: unit.active,
+        pid,
+        brain,
+        box,
+        harnesses,
+        health,
+      };
+    } catch (err) {
+      step("server", "failed", { error: err.message || String(err) });
+      throw err;
     }
-
-    onProgress(`Waiting for 127.0.0.1:${activePort}/healthz…`);
-    const health = await this.waitForHealth(activePort, 30000);
-    return {
-      ok: true,
-      created,
-      upgraded,
-      running: true,
-      port: activePort,
-      serverSrc: runtimeServerSrc,
-      unitPath: unit.unitPath,
-      systemdActive: unit.active,
-      pid,
-      brain,
-      box,
-      harnesses,
-      health,
-    };
   }
 
   async stop() {

@@ -11,7 +11,10 @@ import { authorizeURL, isLoopback, newState, normalizeOrigin, panelChallenge, pa
 import { SpaceStorage } from "../src/core/storage.mjs";
 import http from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { compareVersions, decodeRelease, detectLinuxInstallKind, downloadAndVerifyUpdate, installVerifiedUpdate, parseSha256Sums, parseVersion, selectChecksumsAsset, selectPlatformAsset, verifySha256 } from "../src/core/updates.mjs";
+import { compareVersions, decodeRelease, detectExtractedAppDir, detectLinuxInstallKind, downloadAndVerifyUpdate, installVerifiedUpdate, installVerifiedUpdateAsync, LINUX_RELAUNCH_SCRIPT, parseSha256Sums, parseVersion, selectChecksumsAsset, selectPlatformAsset, syncExtractedDesktopMetadata, verifySha256 } from "../src/core/updates.mjs";
+import { chmodSync } from "node:fs";
+import { spawn } from "node:child_process";
+import vm from "node:vm";
 import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, SYSTEMD_SERVICE, brainRunArgs, brainURL, checkSystemdUnitStatus, downloadVerifiedWslRootfs, ensureSpaceEnv, formatEnvFile, inspectDockerResources, isEphemeralAppImageServerDir, parseBrainAccess, parseEnvFile, readBundledServerInfo, resolveBundledServerDir, systemdUnit, windowsPathToWslPath, wslBootstrapScript } from "../src/core/local-space.mjs";
 import { normalizeBrowserAddress, plainJson, sanitizeAgentColor } from "../src/main/page-bridge.mjs";
 import { describeLocalSpaceView } from "../src/core/local-space-view.mjs";
@@ -918,6 +921,299 @@ test("AppImage ephemeral mount syncs bundled Cora server into persistent local r
     assert.equal(readBundledServerInfo(s3.dir).version, "0.21.3");
     assert.ok(readFileSync(join(s3.dir, "src", "main.js"), "utf8").includes("0.21.3"));
   } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("Linux extracted AppImage self-update (FUSE-less): detects dir, extracts, swaps atomically, syncs desktop/icons, and waits for PID exit", async () => {
+  const work = mkdtempSync(join(tmpdir(), "cora-extracted-update-"));
+  try {
+    const fakeHome = join(work, "home");
+    const shareDir = join(fakeHome, ".local", "share");
+    const installDir = join(shareDir, "cora-app");
+    const binDir = join(fakeHome, ".local", "bin");
+    const appsDir = join(shareDir, "applications");
+    const iconDir = join(shareDir, "icons", "hicolor", "1024x1024", "apps");
+    mkdirSync(join(installDir, "resources"), { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(appsDir, { recursive: true });
+    mkdirSync(iconDir, { recursive: true });
+
+    writeFileSync(join(installDir, "AppRun"), "#!/bin/sh\n");
+    writeFileSync(join(installDir, "cora"), "OLD_BINARY");
+    writeFileSync(join(installDir, "resources", "app.asar"), "OLD_ASAR");
+    writeFileSync(join(appsDir, "cora.desktop"), "[Desktop Entry]\nName=Cora\nX-Cora-Version=0.4.0\n");
+    writeFileSync(join(iconDir, "cora.png"), "OLD_ICON");
+    const launcherPath = join(binDir, "cora");
+    writeFileSync(launcherPath, "#!/bin/sh\nexit 0\n");
+    chmodSync(launcherPath, 0o755);
+
+    const execPath = join(installDir, "cora");
+    assert.equal(detectExtractedAppDir({ env: {}, execPath }), installDir);
+    assert.equal(detectLinuxInstallKind({ env: {}, execPath }), "extracted-appimage");
+    assert.equal(detectExtractedAppDir({ env: { APPIMAGE: "/tmp/Cora.AppImage" }, execPath }), "");
+    assert.equal(detectLinuxInstallKind({ env: { APPIMAGE: "/tmp/Cora.AppImage" }, execPath }), "appimage");
+    assert.equal(detectLinuxInstallKind({ env: {}, execPath: "/opt/Cora/cora" }), "deb");
+
+    // Fake AppImage script implementing --appimage-extract
+    const fakeAppImage = join(work, "Cora-linux-x64.AppImage");
+    writeFileSync(
+      fakeAppImage,
+      [
+        "#!/bin/sh",
+        "set -e",
+        "if [ \"$1\" != \"--appimage-extract\" ]; then exit 2; fi",
+        "mkdir -p squashfs-root/resources squashfs-root/usr/share/icons/hicolor/1024x1024/apps",
+        "printf %s NEW_BINARY > squashfs-root/cora",
+        "chmod 755 squashfs-root/cora",
+        "printf %s NEW_ASAR > squashfs-root/resources/app.asar",
+        "printf %s NEW_ICON > squashfs-root/usr/share/icons/hicolor/1024x1024/apps/cora.png",
+      ].join("\n") + "\n",
+    );
+    chmodSync(fakeAppImage, 0o755);
+
+    // 1. Dry-run swaps atomically and syncs desktop/icons immediately
+    const dryRes = await installVerifiedUpdateAsync({
+      filePath: fakeAppImage,
+      platform: "linux",
+      env: {},
+      execPath,
+      version: "0.5.5",
+      homeDir: fakeHome,
+      dryRun: true,
+    });
+    assert.equal(dryRes.installed, true);
+    assert.equal(dryRes.mode, "extracted-appimage-replace");
+    assert.equal(dryRes.targetPath, installDir);
+    assert.equal(dryRes.relaunchCommand, launcherPath);
+    assert.equal(dryRes.shouldQuit, false);
+    assert.equal(readFileSync(join(installDir, "cora"), "utf8"), "NEW_BINARY");
+    assert.equal(readFileSync(join(installDir, "resources", "app.asar"), "utf8"), "NEW_ASAR");
+    assert.equal(readFileSync(join(iconDir, "cora.png"), "utf8"), "NEW_ICON");
+    assert.match(readFileSync(join(appsDir, "cora.desktop"), "utf8"), /X-Cora-Version=0\.5\.5/);
+
+    // 2. Live relaunch spawns detached shell helper waiting on old PID with sanitized env
+    const spawned = [];
+    const liveRes = await installVerifiedUpdateAsync({
+      filePath: fakeAppImage,
+      platform: "linux",
+      env: { APPDIR: "/tmp/.mount_stale", OWD: "/tmp", CORA_MODE: "connect", PATH: process.env.PATH },
+      execPath,
+      pid: 987654,
+      version: "0.5.6",
+      homeDir: fakeHome,
+      dryRun: false,
+      spawnImpl: (cmd, args, opts) => {
+        spawned.push({ cmd, args, opts });
+        return { unref() {} };
+      },
+    });
+    assert.equal(liveRes.installed, true);
+    assert.equal(liveRes.mode, "extracted-appimage-replace");
+    assert.equal(liveRes.shouldQuit, true);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].cmd, "/bin/sh");
+    assert.equal(spawned[0].args[3], "987654");
+    assert.equal(spawned[0].args[4], launcherPath);
+    assert.equal(spawned[0].args[6], installDir);
+    assert.equal(spawned[0].opts.env.APPDIR, undefined);
+    assert.equal(spawned[0].opts.env.OWD, undefined);
+    assert.equal(spawned[0].opts.env.CORA_MODE, undefined);
+
+    // 3. Real execution of LINUX_RELAUNCH_SCRIPT waits until old PID exits before swapping and relaunching
+    const swapFrom = join(work, "swap-from");
+    const swapTo = join(work, "swap-to");
+    const backupDir = join(work, "swap-backup");
+    const cleanupDir = join(work, "swap-stage");
+    const cleanupFile = join(work, "downloaded.AppImage");
+    const relaunchProof = join(work, "relaunch-proof.txt");
+    const relaunchScript = join(work, "relaunch.sh");
+    mkdirSync(swapFrom, { recursive: true });
+    mkdirSync(swapTo, { recursive: true });
+    mkdirSync(cleanupDir, { recursive: true });
+    writeFileSync(join(swapFrom, "ver.txt"), "0.5.6");
+    writeFileSync(join(swapTo, "ver.txt"), "0.4.0");
+    writeFileSync(cleanupFile, "archive");
+    writeFileSync(relaunchScript, `#!/bin/sh\nprintf "%s" "$(cat "${swapTo}/ver.txt")" > "${relaunchProof}"\n`);
+    chmodSync(relaunchScript, 0o755);
+
+    const oldProc = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(0), 250)"], { stdio: "ignore" });
+    const helper = spawn(
+      "/bin/sh",
+      ["-c", LINUX_RELAUNCH_SCRIPT, "_", String(oldProc.pid), relaunchScript, swapFrom, swapTo, backupDir, cleanupDir, cleanupFile],
+      { stdio: "ignore" },
+    );
+    await new Promise((resolve) => helper.once("exit", resolve));
+    for (let i = 0; i < 30 && !existsSync(relaunchProof); i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(readFileSync(join(swapTo, "ver.txt"), "utf8"), "0.5.6");
+    assert.equal(readFileSync(relaunchProof, "utf8"), "0.5.6");
+    assert.equal(existsSync(backupDir), false);
+    assert.equal(existsSync(cleanupDir), false);
+    assert.equal(existsSync(cleanupFile), false);
+
+    // 4. FUSE APPIMAGE mode also waits on old PID instead of racing SingleInstanceLock
+    const appImageTarget = join(work, "Installed.AppImage");
+    writeFileSync(appImageTarget, "old-appimage");
+    const appImgSpawns = [];
+    const appImgRes = installVerifiedUpdate({
+      filePath: fakeAppImage,
+      platform: "linux",
+      env: { APPIMAGE: appImageTarget, APPDIR: "/tmp/.mount_old" },
+      pid: 555123,
+      dryRun: false,
+      spawnImpl: (cmd, args, opts) => {
+        appImgSpawns.push({ cmd, args, opts });
+        return { unref() {} };
+      },
+    });
+    assert.equal(appImgRes.mode, "appimage-replace");
+    assert.equal(appImgRes.shouldQuit, true);
+    assert.equal(appImgSpawns.length, 1);
+    assert.equal(appImgSpawns[0].cmd, "/bin/sh");
+    assert.equal(appImgSpawns[0].args[3], "555123");
+    assert.equal(appImgSpawns[0].args[4], appImageTarget);
+    assert.equal(appImgSpawns[0].opts.env.APPIMAGE, undefined);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("buildBarSnapshot and Omarchy Model.js expose update metadata cleanly", () => {
+  const snap = buildBarSnapshot({
+    spaces: [],
+    appVersion: "0.4.0",
+    pid: 123,
+    appCommand: "/home/u/.local/bin/cora",
+    running: true,
+    update: {
+      status: "update-available",
+      stage: "downloading",
+      percent: 42,
+      dismissed: false,
+      release: { version: "0.5.5" },
+      error: "",
+    },
+  });
+  assert.deepEqual(snap.update, { available: true, version: "0.5.5", stage: "downloading", percent: 42, error: "" });
+
+  const dismissedSnap = buildBarSnapshot({
+    spaces: [],
+    appVersion: "0.4.0",
+    running: true,
+    update: { status: "update-available", dismissed: true, release: { version: "0.5.5" } },
+  });
+  assert.equal(dismissedSnap.update, null);
+
+  // Verify Omarchy QML Model.js parses update object
+  const modelSrc = readFileSync(join(__dirname, "..", "omarchy-plugin", "cora.bar", "Model.js"), "utf8").replace(/^\.pragma library\s*/m, "");
+  const sandbox = {};
+  vm.runInNewContext(modelSrc, sandbox);
+  const parsed = sandbox.parseState(JSON.stringify(snap));
+  assert.equal(parsed.update.available, true);
+  assert.equal(parsed.update.version, "0.5.5");
+  assert.equal(parsed.update.stage, "downloading");
+  assert.equal(parsed.update.percent, 42);
+});
+
+test("describeLocalSpaceView transitions from create -> wizard (hiding create button) -> manage", () => {
+  const trEn = (key, vars) => t(key, vars, "en");
+  const baseStatus = {
+    exists: false,
+    running: false,
+    port: 4370,
+    root: "/home/u/.cora/local",
+    bundledServerDir: "/app/resources/server",
+    serverVersion: "0.24.0",
+    docker: { installed: true, ready: true, version: "28.0.1" },
+    brain: { exists: false, running: false },
+    box: { ready: false },
+    unit: { installed: false, active: false, state: "inactive" },
+    engines: [{ id: "claude", name: "claude", product: "Claude Code", provider: "claude", ready: true, path: "/usr/bin/claude" }],
+  };
+
+  const pre = describeLocalSpaceView(baseStatus, { platform: "linux", tr: trEn });
+  assert.equal(pre.viewMode, "pre-create");
+  assert.equal(pre.engines.length, 1);
+
+  const runningWizard = describeLocalSpaceView(baseStatus, {
+    platform: "linux",
+    tr: trEn,
+    wizard: { active: true, finished: false, failed: false, steps: { folder: { status: "done" }, server: { status: "running", activity: "Starting…" } } },
+  });
+  assert.equal(runningWizard.viewMode, "wizard");
+  assert.equal(runningWizard.wizardActive, true);
+  assert.equal(runningWizard.steps.length, 7);
+  assert.equal(runningWizard.steps.find((s) => s.id === "folder")?.status, "done");
+  assert.equal(runningWizard.steps.find((s) => s.id === "server")?.status, "running");
+
+  const manage = describeLocalSpaceView({ ...baseStatus, exists: true, running: true, brain: { exists: true, running: true }, box: { ready: true }, unit: { installed: true, active: true, state: "active" } }, { platform: "linux", tr: trEn });
+  assert.equal(manage.viewMode, "manage");
+  assert.equal(manage.cards.find((c) => c.id === "local-status-value")?.value, "Running (127.0.0.1:4370)");
+});
+
+test("LocalSpaceManager signIn and pairApp authenticate and exchange pairing with panel session cookie", async () => {
+  const work = mkdtempSync(join(tmpdir(), "cora-local-pair-"));
+  let server = null;
+  try {
+    let seenLoginPassword = "";
+    let seenChallenge = "";
+    let seenVerifier = "";
+    server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const ch of req) chunks.push(ch);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      if (req.url === "/api/login" && req.method === "POST") {
+        seenLoginPassword = body.password;
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie": "cora_session=v3.login.cookie; Path=/; HttpOnly; SameSite=Strict",
+        });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.url === "/api/app/pairings" && req.method === "POST") {
+        assert.equal(req.headers.cookie, "cora_session=v3.login.cookie");
+        seenChallenge = body.panelChallenge;
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          link: `cora://connect?server=${encodeURIComponent(origin)}&code=cora_pair_0123456789abcdef0123456789abcdef0123456789a&state=${encodeURIComponent(body.state)}`,
+        }));
+        return;
+      }
+      if (req.url === "/app/v1/session" && req.method === "POST") {
+        seenVerifier = body.panelVerifier;
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie": "cora_session=v3.paired.cookie; Path=/; HttpOnly; SameSite=Strict",
+        });
+        res.end(JSON.stringify({
+          token: "cora_app_local_token_xyz",
+          user: { id: "u_owner", name: "Owner", email: "" },
+          device: { id: "dev_local", name: body.deviceName },
+          space: { name: "Cora" },
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+
+    const mgr = new LocalSpaceManager({ root: work, platform: "linux", env: { CORA_LOCAL_PORT: String(port) } });
+    mgr.writeEnv({ PORT: String(port), CORA_ADMIN_PASSWORD: "secret-local-pass-42" });
+
+    const res = await mgr.pairApp({ port, deviceName: "TestLinux", platform: "Linux" });
+    assert.equal(seenLoginPassword, "secret-local-pass-42");
+    assert.equal(seenChallenge.length, 43);
+    assert.equal(panelChallenge(seenVerifier), seenChallenge);
+    assert.equal(res.paired.token, "cora_app_local_token_xyz");
+    assert.equal(res.sessionCookie?.value, "v3.paired.cookie");
+  } finally {
+    if (server) server.close();
     rmSync(work, { recursive: true, force: true });
   }
 });

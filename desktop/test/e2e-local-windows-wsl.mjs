@@ -100,15 +100,18 @@ try {
   // 3. Click "Create local space" in the real Windows UI — auto-imports cora-local (if absent), provisions Node 22 Linux, starts Cora!
   console.log("[win-wsl-e2e] Clicking Create local space inside packaged Windows app...");
   await win.click("#local-create-btn");
+  await win.waitForSelector("#local-wizard", { timeout: 10000 });
+  assert.equal(await win.locator("#local-create-btn").count(), 0, "Create button must disappear once wizard starts");
 
   await win.waitForFunction(
-    (expectedPort) => {
+    () => {
       const err = document.getElementById("local-error-msg")?.textContent || "";
       if (err) throw new Error(`Windows Local space UI error: ${err}`);
-      const status = document.getElementById("local-status-value")?.textContent || "";
-      return status.includes(`Running (127.0.0.1:${expectedPort})`);
+      const panelPill = document.querySelector('[data-mode="panel"].active');
+      const switcher = document.getElementById("space-switcher-btn")?.textContent || "";
+      return Boolean(panelPill && switcher.includes("This computer"));
     },
-    port,
+    null,
     { timeout: 600000 },
   );
   await win.screenshot({ path: join(outDir, "win-wsl-running.png") });

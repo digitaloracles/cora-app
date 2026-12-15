@@ -8,9 +8,9 @@ import { getDictionary, resolveLocale, t } from "../core/i18n.mjs";
 import { LocalSpaceManager, LOCAL_SERVER } from "../core/local-space.mjs";
 import { buildBarSnapshot } from "../core/models.mjs";
 import { barStatePath, isOmarchyEnvironment, resolveBundledOmarchyPluginDir, syncOmarchyPlugin, writeBarState } from "../core/omarchy.mjs";
-import { authorizeURL, newState, normalizeOrigin, panelChallenge, parseConnectLink } from "../core/pairing.mjs";
+import { authorizeURL, isLoopback, newState, normalizeOrigin, panelChallenge, parseConnectLink } from "../core/pairing.mjs";
 import { SpaceStorage } from "../core/storage.mjs";
-import { checkLatestRelease, downloadAndVerifyUpdate, installVerifiedUpdate } from "../core/updates.mjs";
+import { checkLatestRelease, downloadAndVerifyUpdate, installVerifiedUpdateAsync } from "../core/updates.mjs";
 import { PageBridge, normalizeBrowserAddress } from "./page-bridge.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -52,6 +52,10 @@ if (process.argv.includes("--version") || process.argv.includes("-v")) {
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`Cora ${APP_VERSION} — Desktop client\nUsage: cora [cora://connect?...] [--mode panel|live|plans|local|connect] [--locale en|it] [--version]`);
   process.exit(0);
+}
+
+if (process.platform === "linux") {
+  try { app.setDesktopName?.("cora.desktop"); } catch {}
 }
 
 if (CUSTOM_DATA_DIR) {
@@ -218,14 +222,17 @@ class CoraDesktopApp {
     this.mode = START_MODE || "panel";
     this.spaces = new Map(); // server -> runtime state
     this.panelViews = new Map(); // server -> WebContentsView
+    this.panelNav = new Map(); // server -> { canGoBack, canGoForward, loading, url }
+    this.overlayOpen = false;
     this.pendingPairings = new Map(); // state -> { server, verifier, createdAt }
     this.unrequestedLink = null;
     this.pairingState = { status: "idle", error: "", url: "", host: "" };
-    this.updateState = { status: "idle", stage: "idle", release: null, dismissed: false, error: "", verifiedPath: "", installMode: "" };
+    this.updateState = { status: "idle", stage: "idle", percent: 0, release: null, dismissed: false, error: "", verifiedPath: "", installMode: "" };
     this.localStatus = null;
     this.localStatusError = "";
     this._localStatusSeq = 0;
     this.localProgress = { busy: false, step: "", error: "" };
+    this.localWizard = { active: false, finished: false, failed: false, steps: {}, error: "" };
     this.browser = new SideBrowserManager({
       onChange: (removedTab) => {
         if (removedTab && this.mainWindow && !this.mainWindow.isDestroyed()) {
@@ -266,16 +273,30 @@ class CoraDesktopApp {
     for (const conn of this.storage.listSpaces()) {
       this.#attachSpace(conn);
     }
-    if (this.spaces.size === 0 && !START_MODE) {
-      this.mode = "connect";
+    const hasExistingSpace = this.spaces.size > 0 || this.localSpace.exists();
+    if (START_MODE === "live" || START_MODE === "plans" || START_MODE === "local") {
+      this.mode = START_MODE;
+    } else if (START_MODE === "connect") {
+      this.mode = hasExistingSpace ? "panel" : "connect";
+    } else {
+      this.mode = hasExistingSpace ? "panel" : "connect";
     }
     this.layoutViews();
     this.broadcastState();
 
-    // Upgrade older local spaces and sync a running local server with the bundled version on startup
+    // Upgrade older local spaces, sync running server with bundled version, and auto-connect local space into the space switcher
     if (this.localSpace.exists()) {
+      const selectLocal = this.spaces.size === 0;
       this.localSpace.completeOlderSpace({ startBrain: false })
         .then(() => this.refreshLocalStatus())
+        .then(() => this.ensureLocalSpaceConnected({ select: selectLocal }))
+        .then((res) => {
+          if (selectLocal && !res?.ok && this.spaces.size === 0 && this.mode === "panel") {
+            this.mode = "local";
+            this.layoutViews();
+            this.broadcastState();
+          }
+        })
         .catch(() => {});
     }
     this.refreshLocalStatus().catch(() => {});
@@ -320,12 +341,24 @@ class CoraDesktopApp {
         app.quit();
         return;
       }
+      if (list.includes("--cora-install-update")) {
+        this.showMainWindow();
+        this.installUpdate().catch(() => {});
+        return;
+      }
       if (list.includes("--cora-refresh") || list.includes("--refresh")) {
         this.refreshAllSpaces().catch(() => {});
         return;
       }
+      const hasExisting = this.spaces.size > 0 || this.localSpace.exists();
       const nextMode = parseArgValue("--mode", list);
-      if (nextMode) this.setMode(nextMode);
+      if (nextMode === "connect" && hasExisting) {
+        this.setMode("panel");
+      } else if (nextMode) {
+        this.setMode(nextMode);
+      } else if (this.mode === "connect" && hasExisting && this.pairingState.status === "idle") {
+        this.setMode("panel");
+      }
       const link = list.find((arg) => typeof arg === "string" && arg.startsWith("cora://"));
       if (link) this.handleIncomingUrl(link).catch(() => {});
       this.showMainWindow();
@@ -504,11 +537,20 @@ class CoraDesktopApp {
     this.broadcastState();
   }
 
-  async #ensurePanelView(conn) {
-    if (this.panelViews.has(conn.server)) return this.panelViews.get(conn.server);
+  async #applyPanelCookie(conn) {
     const part = `persist:space-${conn.id}`;
     const ses = session.fromPartition(part);
-    const savedCookie = this.storage.getSessionCookie(conn.server);
+    let savedCookie = this.storage.getSessionCookie(conn.server);
+    if ((!savedCookie || !savedCookie.value) && (conn.local || isLoopback(conn.server)) && this.localSpace.exists()) {
+      try {
+        const login = await this.localSpace.signIn();
+        if (login?.sessionCookie?.value) {
+          savedCookie = login.sessionCookie;
+          const token = this.storage.getToken(conn.server);
+          if (token) this.storage.saveConnection(conn, token, savedCookie);
+        }
+      } catch {}
+    }
     if (savedCookie && savedCookie.value) {
       try {
         await ses.cookies.set({
@@ -525,6 +567,19 @@ class CoraDesktopApp {
         console.error(`[cora] Failed to set panel session cookie for ${conn.server}:`, err?.message || err);
       }
     }
+    return part;
+  }
+
+  async #ensurePanelView(conn, initialRoute = "") {
+    const targetUrl = initialRoute
+      ? `${conn.server.replace(/\/+$/, "")}/${initialRoute.replace(/^\/+/, "")}`
+      : conn.server;
+    const part = await this.#applyPanelCookie(conn);
+    if (this.panelViews.has(conn.server)) {
+      const existing = this.panelViews.get(conn.server);
+      if (initialRoute) existing.webContents.loadURL(targetUrl).catch(() => {});
+      return existing;
+    }
     const view = new WebContentsView({
       webPreferences: {
         partition: part,
@@ -533,18 +588,35 @@ class CoraDesktopApp {
         sandbox: true,
       },
     });
-    view.webContents.setWindowOpenHandler(({ url }) => {
+    const wc = view.webContents;
+    const updateNav = (loadingOverride = null) => {
+      const prev = this.panelNav.get(conn.server) || { canGoBack: false, canGoForward: false, loading: false, url: targetUrl };
+      const next = {
+        canGoBack: Boolean(wc.navigationHistory?.canGoBack?.()),
+        canGoForward: Boolean(wc.navigationHistory?.canGoForward?.()),
+        loading: loadingOverride === null ? prev.loading : Boolean(loadingOverride),
+        url: wc.getURL() || prev.url || targetUrl,
+      };
+      this.panelNav.set(conn.server, next);
+      if (this.storage.selectedServer() === conn.server) this.broadcastState();
+    };
+    this.panelNav.set(conn.server, { canGoBack: false, canGoForward: false, loading: true, url: targetUrl });
+    wc.on("did-start-loading", () => updateNav(true));
+    wc.on("did-stop-loading", () => updateNav(false));
+    wc.on("did-navigate", () => updateNav(null));
+    wc.on("did-navigate-in-page", () => updateNav(null));
+    wc.setWindowOpenHandler(({ url }) => {
       if (/^cora:\/\//i.test(url)) { this.handleIncomingUrl(url).catch(() => {}); return { action: "deny" }; }
       if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
       return { action: "deny" };
     });
-    view.webContents.on("will-navigate", (event, url) => {
+    wc.on("will-navigate", (event, url) => {
       if (/^cora:\/\//i.test(url)) {
         event.preventDefault();
         this.handleIncomingUrl(url).catch(() => {});
       }
     });
-    view.webContents.loadURL(conn.server).catch(() => {});
+    wc.loadURL(targetUrl).catch(() => {});
     this.panelViews.set(conn.server, view);
     return view;
   }
@@ -562,7 +634,7 @@ class CoraDesktopApp {
     const splitX = showBrowser ? Math.round(width * 0.54) : width;
 
     // Detach all panel views except the selected one in panel mode
-    const shouldShowPanel = this.mode === "panel" && Boolean(selected) && this.spaces.has(selected) && !this.spaces.get(selected)?.revoked && !this.unrequestedLink;
+    const shouldShowPanel = this.mode === "panel" && Boolean(selected) && this.spaces.has(selected) && !this.spaces.get(selected)?.revoked && !this.unrequestedLink && !this.overlayOpen;
     for (const [server, view] of this.panelViews.entries()) {
       const want = shouldShowPanel && server === selected;
       if (want) {
@@ -578,7 +650,7 @@ class CoraDesktopApp {
     // Side Browser tabs
     const activeTab = showBrowser ? this.browser.activeTab() : null;
     for (const tab of this.browser.tabs) {
-      const want = Boolean(activeTab && tab.id === activeTab.id && !this.unrequestedLink);
+      const want = Boolean(activeTab && tab.id === activeTab.id && !this.unrequestedLink && !this.overlayOpen);
       if (want) {
         if (!this.mainWindow.contentView.children.includes(tab.view)) {
           this.mainWindow.contentView.addChildView(tab.view);
@@ -636,6 +708,7 @@ class CoraDesktopApp {
       try { view.webContents.close(); } catch {}
       this.panelViews.delete(server);
     }
+    this.panelNav.delete(server);
   }
 
   async #refreshEntry(entry) {
@@ -644,9 +717,14 @@ class CoraDesktopApp {
       entry.snapshot = snap;
       entry.revoked = false;
       entry.error = "";
-      if (snap.space.name) {
-        entry.connection.spaceName = snap.space.name;
-        this.storage.updateSpaceName(entry.connection.server, snap.space.name);
+      const rawSpaceName = String(snap.space.name || "").trim();
+      const genericLocalName = !rawSpaceName || /^cora$/i.test(rawSpaceName) || /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(rawSpaceName);
+      const displayName = Boolean(entry.connection.local) && genericLocalName
+        ? t("thisComputer", {}, LOCALE)
+        : (rawSpaceName || entry.connection.spaceName);
+      if (displayName && displayName !== entry.connection.spaceName) {
+        entry.connection.spaceName = displayName;
+        this.storage.updateSpaceName(entry.connection.server, displayName);
       }
       if (!entry.usageHistory) {
         entry.client.usage(365).then((u) => {
@@ -844,6 +922,7 @@ class CoraDesktopApp {
         pid: running ? process.pid : 0,
         appCommand: resolveAppCommand(),
         running,
+        update: state?.update || null,
       });
       writeBarState(snap, BAR_STATE_OVERRIDE ? { path: BAR_STATE_OVERRIDE } : {});
     } catch {}
@@ -874,12 +953,97 @@ class CoraDesktopApp {
     }
   }
 
+
+  async ensureLocalSpaceConnected({ select = false, route = "", onStep = null } = {}) {
+    if (!this.localSpace.exists()) return { ok: false, exists: false };
+    const port = this.localSpace.port();
+    const origin = this.localSpace.localServerOrigin(port);
+    const health = await this.localSpace.probeHealth(port);
+    if (!health) return { ok: false, exists: true, running: false, server: origin };
+
+    const prevSelected = this.storage.selectedServer();
+    const existingConn = this.storage.listSpaces().find((s) => s.server === origin) || null;
+    const existingEntry = this.spaces.get(origin) || null;
+    const hasToken = Boolean(this.storage.getToken(origin));
+    let conn = existingConn;
+
+    if (!existingConn || !hasToken || existingEntry?.revoked) {
+      onStep?.("signin", "running", { activity: origin });
+      let login;
+      try {
+        login = await this.localSpace.signIn({ port });
+        onStep?.("signin", "done", { activity: origin });
+      } catch (err) {
+        onStep?.("signin", "failed", { error: err.message || String(err) });
+        throw err;
+      }
+
+      onStep?.("connect", "running", { activity: t("thisComputer", {}, LOCALE) });
+      try {
+        const deviceName = hostname() || (process.platform === "win32" ? "Windows" : "Linux");
+        const platformLabel = process.platform === "win32" ? `Windows ${release()}` : `Linux ${release()}`;
+        const { paired, sessionCookie } = await this.localSpace.pairApp({
+          port,
+          deviceName,
+          platform: platformLabel,
+        });
+        conn = this.storage.saveConnection({
+          server: origin,
+          spaceName: t("thisComputer", {}, LOCALE),
+          userName: paired.user?.name || "",
+          email: paired.user?.email || "",
+          deviceId: paired.device?.id || "",
+          local: true,
+        }, paired.token, sessionCookie || login.sessionCookie);
+        if (!select && prevSelected && prevSelected !== origin) {
+          this.storage.setSelected(prevSelected);
+        }
+        this.#attachSpace(conn);
+        await this.#ensurePanelView(conn, route);
+        onStep?.("connect", "done", { activity: conn.spaceName });
+      } catch (err) {
+        onStep?.("connect", "failed", { error: err.message || String(err) });
+        throw err;
+      }
+    } else {
+      onStep?.("signin", "running", { activity: origin });
+      try {
+        const login = await this.localSpace.signIn({ port });
+        if (login?.sessionCookie?.value) {
+          const token = this.storage.getToken(origin);
+          if (token) {
+            this.storage.saveConnection({ ...existingConn, local: true }, token, login.sessionCookie);
+            if (!select && prevSelected && prevSelected !== origin) {
+              this.storage.setSelected(prevSelected);
+            }
+          }
+        }
+        onStep?.("signin", "done", { activity: origin });
+      } catch {
+        onStep?.("signin", "done", { activity: origin });
+      }
+      onStep?.("connect", "running", { activity: existingConn.spaceName || t("thisComputer", {}, LOCALE) });
+      if (!existingEntry) this.#attachSpace(existingConn);
+      await this.#ensurePanelView(existingConn, route);
+      onStep?.("connect", "done", { activity: existingConn.spaceName || t("thisComputer", {}, LOCALE) });
+    }
+
+    if (select) {
+      this.storage.setSelected(origin);
+      this.mode = "panel";
+      this.layoutViews();
+    }
+    this.broadcastState();
+    return { ok: true, server: origin, connection: conn };
+  }
+
   async checkForUpdates() {
     try {
       const result = await checkLatestRelease({ currentVersion: APP_VERSION });
       this.updateState = {
         ...result,
         stage: "idle",
+        percent: 0,
         dismissed: false,
         error: "",
         verifiedPath: "",
@@ -889,6 +1053,7 @@ class CoraDesktopApp {
       this.updateState = {
         status: "error",
         stage: "error",
+        percent: 0,
         release: null,
         dismissed: false,
         error: error.message,
@@ -901,6 +1066,9 @@ class CoraDesktopApp {
   }
 
   async installUpdate() {
+    if (this.updateState.stage === "downloading" || this.updateState.stage === "verifying" || this.updateState.stage === "installing") {
+      return this.updateState;
+    }
     if (!this.updateState.release) {
       await this.checkForUpdates();
     }
@@ -920,24 +1088,34 @@ class CoraDesktopApp {
         currentVersion: APP_VERSION,
         release,
         destDir,
-        onProgress: ({ stage }) => {
-          this.updateState = { ...this.updateState, stage, error: "" };
+        onProgress: ({ stage, percent }) => {
+          this.updateState = {
+            ...this.updateState,
+            stage,
+            percent: typeof percent === "number" ? percent : this.updateState.percent,
+            error: "",
+          };
           this.broadcastState();
         },
       });
-      this.updateState = { ...this.updateState, stage: "installing", verifiedPath: verified.filePath };
+      this.updateState = { ...this.updateState, stage: "installing", percent: 100, verifiedPath: verified.filePath };
       this.broadcastState();
-      const installed = installVerifiedUpdate({ filePath: verified.filePath });
+      const installed = await installVerifiedUpdateAsync({
+        filePath: verified.filePath,
+        version: release.version,
+        relaunchCommand: resolveAppCommand(),
+      });
       this.updateState = {
         ...this.updateState,
         stage: "installed",
+        percent: 100,
         error: "",
         verifiedPath: verified.filePath,
         installMode: installed.mode,
       };
       this.broadcastState();
-      if (installed.mode === "appimage-replace" && process.env.CORA_UPDATE_DRY_INSTALL !== "1") {
-        setTimeout(() => app.quit(), 400);
+      if (installed.shouldQuit && process.env.CORA_UPDATE_DRY_INSTALL !== "1") {
+        setTimeout(() => app.quit(), 150);
       }
       return this.updateState;
     } catch (error) {
@@ -987,6 +1165,8 @@ class CoraDesktopApp {
       localSpace: this.localStatus,
       localStatusError: this.localStatusError,
       localProgress: this.localProgress,
+      localWizard: this.localWizard,
+      panelNav: (selected && this.panelNav.get(selected)) || { canGoBack: false, canGoForward: false, loading: false, url: selected || "" },
       browser: {
         open: this.browser.open,
         tabs: this.browser.listTabs(),
@@ -1018,13 +1198,92 @@ class CoraDesktopApp {
       }
     });
     ipcMain.handle("cora:get-state", () => this.buildState());
-    ipcMain.handle("cora:set-mode", (_e, mode) => { this.setMode(mode); return { ok: true }; });
-    ipcMain.handle("cora:select-space", (_e, server) => {
+    ipcMain.handle("cora:set-mode", (_e, mode) => {
+      this.overlayOpen = false;
+      if (mode === "local" && !this.localWizard.active) {
+        this.localWizard = { active: false, finished: false, failed: false, steps: {}, error: "" };
+      }
+      this.setMode(mode);
+      return { ok: true };
+    });
+    ipcMain.handle("cora:set-overlay-open", async (_e, open) => {
+      const want = Boolean(open);
+      let backdropDataUrl = "";
+      if (want && !this.overlayOpen && this.mode === "panel") {
+        const selected = this.storage.selectedServer();
+        const view = selected ? this.panelViews.get(selected) : null;
+        if (view && this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.contentView.children.includes(view)) {
+          try {
+            backdropDataUrl = await Promise.race([
+              view.webContents.capturePage().then((img) => img.toDataURL()),
+              new Promise((resolve) => setTimeout(() => resolve(""), 90)),
+            ]);
+          } catch {}
+        }
+      }
+      this.overlayOpen = want;
+      this.layoutViews();
+      return { ok: true, backdropDataUrl };
+    });
+    ipcMain.handle("cora:select-space", async (_e, server) => {
+      this.overlayOpen = false;
       this.storage.setSelected(server);
-      if (this.mode === "connect") this.mode = "panel";
+      if (this.mode === "connect" || this.mode === "local") this.mode = "panel";
+      const conn = this.storage.listSpaces().find((s) => s.server === server);
+      if (conn && (conn.local || isLoopback(conn.server)) && this.localSpace.exists()) {
+        const health = await this.localSpace.probeHealth(this.localSpace.port());
+        if (!health) {
+          this.setMode("local");
+          return { ok: true, needsStart: true };
+        }
+        await this.ensureLocalSpaceConnected({ select: true }).catch(() => {});
+      }
       this.layoutViews();
       this.broadcastState();
       return { ok: true };
+    });
+    ipcMain.handle("cora:select-local-space", async () => {
+      this.overlayOpen = false;
+      if (!this.localSpace.exists()) {
+        this.localWizard = { active: false, finished: false, failed: false, steps: {}, error: "" };
+        this.setMode("local");
+        return { ok: true, needsCreate: true };
+      }
+      const health = await this.localSpace.probeHealth(this.localSpace.port());
+      if (health) {
+        await this.ensureLocalSpaceConnected({ select: true });
+        return { ok: true, opened: true };
+      }
+      this.localWizard = { active: false, finished: false, failed: false, steps: {}, error: "" };
+      this.setMode("local");
+      return { ok: true, needsStart: true };
+    });
+    ipcMain.handle("cora:panel-back", () => {
+      const selected = this.storage.selectedServer();
+      const view = selected ? this.panelViews.get(selected) : null;
+      if (view?.webContents.navigationHistory?.canGoBack?.()) view.webContents.navigationHistory.goBack();
+      return { ok: true };
+    });
+    ipcMain.handle("cora:panel-forward", () => {
+      const selected = this.storage.selectedServer();
+      const view = selected ? this.panelViews.get(selected) : null;
+      if (view?.webContents.navigationHistory?.canGoForward?.()) view.webContents.navigationHistory.goForward();
+      return { ok: true };
+    });
+    ipcMain.handle("cora:panel-reload", async () => {
+      const selected = this.storage.selectedServer();
+      const view = selected ? this.panelViews.get(selected) : null;
+      view?.webContents.reload();
+      const entry = selected ? this.spaces.get(selected) : null;
+      if (entry) await this.#refreshEntry(entry).catch(() => {});
+      return { ok: true };
+    });
+    ipcMain.handle("cora:panel-open-external", () => {
+      const selected = this.storage.selectedServer();
+      const view = selected ? this.panelViews.get(selected) : null;
+      const url = view?.webContents.getURL() || selected || "";
+      if (/^https?:\/\//i.test(url) && !CUSTOM_DATA_DIR) shell.openExternal(url).catch(() => {});
+      return { ok: true, url };
     });
     ipcMain.handle("cora:toggle-pin", (_e, { server, accountId }) => this.togglePin(server, accountId));
     ipcMain.handle("cora:refresh-space", async (_e, server) => {
@@ -1118,23 +1377,65 @@ class CoraDesktopApp {
       return { ok: true };
     });
     ipcMain.handle("cora:local-status", () => this.refreshLocalStatus());
+    ipcMain.handle("cora:local-wizard-reset", () => {
+      if (!this.localWizard.active) {
+        this.localWizard = { active: false, finished: false, failed: false, steps: {}, error: "" };
+        this.broadcastState();
+      }
+      return { ok: true };
+    });
     ipcMain.handle("cora:local-create", async () => {
+      if (this.localWizard.active) return { ok: false, busy: true };
+      const updateWizardStep = (id, status, extra = {}) => {
+        this.localWizard = {
+          ...this.localWizard,
+          steps: {
+            ...this.localWizard.steps,
+            [id]: { ...(this.localWizard.steps[id] || {}), status, ...extra },
+          },
+        };
+        this.broadcastState();
+      };
+      this.localWizard = { active: true, finished: false, failed: false, steps: {}, error: "" };
       this.localProgress = { busy: true, step: "Starting local space…", error: "" };
       this.broadcastState();
       try {
         const result = await this.localSpace.createAndStart({
-          onProgress: (step) => {
-            this.localProgress = { busy: true, step, error: "" };
+          onProgress: (stepText) => {
+            this.localProgress = { busy: true, step: stepText, error: "" };
             this.broadcastState();
           },
+          onStep: ({ id, status, ...extra }) => {
+            updateWizardStep(id, status, extra);
+          },
+        });
+        const connected = await this.ensureLocalSpaceConnected({
+          select: false,
+          route: result.created ? "#/new" : "",
+          onStep: updateWizardStep,
         });
         this.localProgress = { busy: false, step: "", error: "" };
+        this.localWizard = { ...this.localWizard, active: false, finished: true, failed: false, error: "" };
         const status = await this.refreshLocalStatus();
-        return { ...status, ...result };
+        this.broadcastState();
+        if (connected?.ok && process.env.CORA_LOCAL_NO_AUTO_PANEL !== "1") {
+          setTimeout(() => {
+            if (this.mode === "local" && this.localWizard.finished) {
+              this.storage.setSelected(connected.server);
+              this.localWizard = { active: false, finished: false, failed: false, steps: {}, error: "" };
+              this.mode = "panel";
+              this.layoutViews();
+              this.broadcastState();
+            }
+          }, 700);
+        }
+        return { ...status, ...result, connected: Boolean(connected?.ok), server: connected?.server || "" };
       } catch (error) {
-        this.localProgress = { busy: false, step: "", error: error.message || String(error) };
+        const errMsg = error.message || String(error);
+        this.localProgress = { busy: false, step: "", error: errMsg };
+        this.localWizard = { ...this.localWizard, active: false, finished: false, failed: true, error: errMsg };
         const status = await this.refreshLocalStatus();
-        return { ...status, ok: false, error: this.localProgress.error };
+        return { ...status, ok: false, error: errMsg };
       }
     });
     ipcMain.handle("cora:local-stop", async () => {
@@ -1150,6 +1451,11 @@ class CoraDesktopApp {
     });
     ipcMain.handle("cora:local-open", async () => {
       const status = await this.refreshLocalStatus();
+      const connected = await this.ensureLocalSpaceConnected({ select: true });
+      return { ok: Boolean(connected?.ok), url: `http://127.0.0.1:${status.port}`, inApp: true };
+    });
+    ipcMain.handle("cora:local-open-external", async () => {
+      const status = await this.refreshLocalStatus();
       const url = `http://127.0.0.1:${status.port}`;
       if (!CUSTOM_DATA_DIR) shell.openExternal(url).catch(() => {});
       return { ok: true, url };
@@ -1164,6 +1470,9 @@ app.on("before-quit", () => {
   if (instance.updateTimer) {
     clearInterval(instance.updateTimer);
     instance.updateTimer = null;
+  }
+  for (const entry of instance.spaces.values()) {
+    try { entry.sseClose?.(); } catch {}
   }
   try { instance.publishBarState(instance.buildState(), { running: false }); } catch {}
 });
