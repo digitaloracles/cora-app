@@ -33,6 +33,7 @@ function emptyState() {
     workingCount: 0,
     openQuestions: 0,
     activePlans: 0,
+    update: null,
     spaces: [],
     barGroups: []
   };
@@ -55,6 +56,13 @@ function parseState(rawText) {
       workingCount: Number(parsed.workingCount) || 0,
       openQuestions: Number(parsed.openQuestions) || 0,
       activePlans: Number(parsed.activePlans) || 0,
+      update: parsed.update && typeof parsed.update === "object" && parsed.update.available ? {
+        available: true,
+        version: String(parsed.update.version || ""),
+        stage: String(parsed.update.stage || "idle"),
+        percent: Number(parsed.update.percent) || 0,
+        error: String(parsed.update.error || "")
+      } : null,
       spaces: Array.isArray(parsed.spaces) ? parsed.spaces : [],
       barGroups: Array.isArray(parsed.barGroups) ? parsed.barGroups : []
     };

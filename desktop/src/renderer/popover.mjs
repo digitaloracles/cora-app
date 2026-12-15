@@ -1,4 +1,5 @@
 import { formatTokens, quotaLevel } from "../core/models.mjs";
+import { icon, providerIcon } from "./icons.mjs";
 
 let state = null;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -6,6 +7,22 @@ function tr(key, vars = {}) {
   let text = state?.dict?.[key] ?? key;
   for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, String(v));
   return text;
+}
+
+function isLocalConnection(conn) {
+  if (!conn) return false;
+  if (conn.local) return true;
+  if (state?.localSpace?.exists && state.localSpace.port) {
+    try {
+      const u = new URL(conn.server);
+      const isLoop = u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1";
+      const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+      return isLoop && port === Number(state.localSpace.port);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function render() {
@@ -17,21 +34,36 @@ function render() {
   const accounts = snap?.accounts || [];
   const openPlans = snap?.plans?.open || [];
   const choices = snap?.choices || [];
+  const local = isLocalConnection(space?.connection);
 
   const upd = state.update;
+  const updBusy = upd?.stage === "downloading" || upd?.stage === "verifying" || upd?.stage === "installing";
+  let updStatusText = tr("youHave", { version: state.version });
+  if (upd?.stage === "downloading") {
+    updStatusText = upd.percent > 0 ? tr("downloadingUpdatePct", { percent: upd.percent }) : tr("downloadingUpdate");
+  } else if (upd?.stage === "verifying") {
+    updStatusText = tr("verifyingUpdate");
+  } else if (upd?.stage === "installing") {
+    updStatusText = tr("installingUpdate");
+  } else if (upd?.stage === "installed") {
+    updStatusText = tr("updateReady");
+  } else if (upd?.stage === "error") {
+    updStatusText = upd.error || tr("tryAgain");
+  }
+
   const updateBanner = upd?.status === "update-available" && !upd.dismissed && upd.release ? `
     <div class="update-banner">
-      <strong style="font-size:12px">${esc(tr("updateAvailable", { version: upd.release.version }))}</strong>
-      <div class="small muted" id="pop-update-status">${esc(
-        upd.stage === "downloading" ? tr("downloadingUpdate")
-        : upd.stage === "verifying" ? tr("verifyingUpdate")
-        : upd.stage === "installed" ? tr("updateReady")
-        : upd.stage === "error" ? (upd.error || tr("tryAgain"))
-        : tr("youHave", { version: state.version })
-      )}</div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <button class="btn-primary small" id="pop-update" ${(upd.stage === "downloading" || upd.stage === "verifying") ? "disabled" : ""}>${esc(upd.stage === "error" ? tr("tryAgain") : tr("updateNow"))}</button>
-        ${upd.stage === "error" ? `<button class="small muted" id="pop-download">${esc(tr("downloadManually"))}</button>` : `<button class="small muted" id="pop-later">${esc(tr("later"))}</button>`}
+      <strong style="font-size:12px;display:flex;align-items:center;gap:6px">
+        ${updBusy ? icon("loader", { size: 14, spin: true }) : (upd.stage === "error" ? icon("alertTriangle", { size: 14 }) : icon("arrowDownCircle", { size: 14 }))}
+        <span>${esc(tr("updateAvailable", { version: upd.release.version }))}</span>
+      </strong>
+      <div class="small muted" id="pop-update-status">${esc(updStatusText)}</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn-primary small" id="pop-update" ${updBusy ? "disabled" : ""}>
+          ${updBusy ? icon("loader", { size: 12, spin: true }) : icon("arrowDownCircle", { size: 12 })}
+          <span>${esc(upd.stage === "error" ? tr("tryAgain") : tr("updateNow"))}</span>
+        </button>
+        ${upd.stage === "error" ? `<button class="small muted" id="pop-download">${icon("externalLink", { size: 12 })}<span>${esc(tr("downloadManually"))}</span></button>` : `<button class="small muted" id="pop-later">${esc(tr("later"))}</button>`}
         <button class="small muted" id="pop-notes">${esc(tr("whatsNew"))}</button>
       </div>
     </div>
@@ -39,23 +71,26 @@ function render() {
 
   root.innerHTML = `
     <div class="popover-header">
-      <div style="display:flex;align-items:center;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
         <div class="brand-mark"><img src="../../assets/icon.svg" alt="Cora" /></div>
-        <div>
-          <strong style="font-size:13px">${esc(space?.connection?.spaceName || tr("appName"))}</strong>
+        <div style="min-width:0">
+          <strong style="font-size:13px;display:flex;align-items:center;gap:5px">
+            ${space ? icon(local ? "laptop" : "globe", { size: 13, className: "muted" }) : ""}
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(space?.connection?.spaceName || tr("appName"))}</span>
+          </strong>
           <div class="small muted">v${esc(state.version)}</div>
         </div>
       </div>
-      <div style="display:flex;gap:4px">
-        <button class="btn-subtle small" id="pop-open">${esc(tr("openPanel"))}</button>
-        <button class="btn-subtle small" id="pop-quit" title="${esc(tr("quit"))}">⏻</button>
+      <div style="display:flex;gap:4px;flex-shrink:0">
+        <button class="btn-subtle small" id="pop-open">${icon("layoutPanel", { size: 13 })}<span>${esc(tr("openPanel"))}</span></button>
+        <button class="icon-btn" id="pop-quit" aria-label="${esc(tr("quit"))}" title="${esc(tr("quit"))}">${icon("power", { size: 14 })}</button>
       </div>
     </div>
     ${updateBanner}
     <div class="popover-body">
       ${choices.length ? `
         <div class="popover-list">
-          <div class="section-label">${esc(tr("questions"))}</div>
+          <div class="section-label" style="display:flex;align-items:center;gap:5px">${icon("helpCircle", { size: 12 })}<span>${esc(tr("questions"))}</span></div>
           ${choices.map((ch) => `
             <div class="question-card">
               <strong class="small">${esc(ch.agentName)}</strong>
@@ -68,7 +103,7 @@ function render() {
         </div>
       ` : ""}
       <div class="popover-list">
-        <div class="section-label">${esc(tr("agents"))}</div>
+        <div class="section-label" style="display:flex;align-items:center;gap:5px">${icon("activity", { size: 12 })}<span>${esc(tr("agents"))}</span></div>
         ${agents.length ? agents.map((a) => {
           const step = a.live?.[0]?.lastStep;
           const sub = step?.text || `${a.model || tr(a.enabled ? "idle" : "off")} · ${formatTokens((a.usage?.week?.tokensIn || 0) + (a.usage?.week?.tokensOut || 0))}`;
@@ -92,10 +127,13 @@ function render() {
             return `
             <div class="card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                <strong>${esc(acc.label || acc.provider)}</strong>
-                <div style="display:flex;align-items:center;gap:6px">
+                <strong class="quota-card-title">
+                  ${providerIcon(acc.provider, { size: 14 })}
+                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(acc.label || acc.provider)}</span>
+                </strong>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
                   <span class="small muted">${esc(acc.plan)}</span>
-                  <button type="button" class="pin-btn ${isPinned ? "pinned" : ""}" data-pop-pin="${esc(acc.id)}" aria-pressed="${isPinned ? "true" : "false"}" title="${esc(tr(isPinned ? "unpinTooltip" : "pinTooltip"))}">${esc(tr(isPinned ? "pinnedInBar" : "pinInBar"))}</button>
+                  <button type="button" class="pin-btn ${isPinned ? "pinned" : ""}" data-pop-pin="${esc(acc.id)}" aria-pressed="${isPinned ? "true" : "false"}" title="${esc(tr(isPinned ? "unpinTooltip" : "pinTooltip"))}">${icon("pin", { size: 11 })}<span>${esc(tr(isPinned ? "pinnedInBar" : "pinInBar"))}</span></button>
                 </div>
               </div>
               ${acc.usage.windows.slice(0, 2).map((w) => `
@@ -111,7 +149,7 @@ function render() {
       ` : ""}
       ${openPlans.length ? `
         <div class="popover-list">
-          <div class="section-label">${esc(tr("activePlans"))}</div>
+          <div class="section-label" style="display:flex;align-items:center;gap:5px">${icon("listChecks", { size: 12 })}<span>${esc(tr("activePlans"))}</span></div>
           ${openPlans.map((p) => {
             const pct = p.items.length ? Math.round((p.done / p.items.length) * 100) : 0;
             return `

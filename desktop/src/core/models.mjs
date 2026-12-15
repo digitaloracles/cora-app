@@ -375,6 +375,7 @@ export function buildBarSnapshot({
   pid = 0,
   appCommand = "cora",
   running = true,
+  update = null,
   updatedAt = new Date().toISOString(),
 } = {}) {
   let workingCount = 0;
@@ -508,6 +509,15 @@ export function buildBarSnapshot({
     workingCount,
     openQuestions,
     activePlans,
+    update: update && update.status === "update-available" && !update.dismissed && update.release
+      ? {
+        available: true,
+        version: String(update.release.version || ""),
+        stage: String(update.stage || "idle"),
+        percent: Number(update.percent) || 0,
+        error: String(update.error || ""),
+      }
+      : null,
     spaces: spaceViews,
     barGroups,
   };

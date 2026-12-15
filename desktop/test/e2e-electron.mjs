@@ -371,21 +371,84 @@ try {
   assert.equal(createHash("sha256").update(readFileSync(downloadedPath)).digest("hex"), fakeSha, "Downloaded update matches SHA256SUMS");
   note(`Verified auto-update download & SHA-256 check PASS (${expectedAsset})`);
 
-  // 8. Local Space wizard view screenshot
-  await mainWin.click('[data-mode="local"]');
+  // 7c. Verify unified topbar: no standalone Local space nav pill, full SVG & provider icons, and Space Switcher dropdown
+  assert.equal(await mainWin.locator('[data-mode="local"]').count(), 0, "Local space must live in top-left space switcher, not a standalone nav pill");
+  assert.ok(await mainWin.locator("#topbar svg.icon").count() >= 5, "Top bar must render crisp SVG icons");
+  await mainWin.click('[data-mode="live"]');
+  await mainWin.waitForSelector(".provider-mark[data-provider=\"claude\"]", { timeout: 10000 });
+  assert.ok(await mainWin.locator(".step-icon svg.icon").count() >= 1, "Live steps must render SVG icons");
+  if (popWin) {
+    assert.ok(await popWin.locator("svg.icon").count() >= 3, "Popover must render SVG icons");
+    assert.ok(await popWin.locator(".provider-mark[data-provider=\"claude\"]").count() >= 1, "Popover quota cards must render provider icons");
+  }
+  const barWithUpdate = JSON.parse(readFileSync(barStateFile, "utf8"));
+  assert.equal(barWithUpdate.update?.available, true, "bar-state.json must expose available update for Omarchy cora.bar");
+  assert.equal(barWithUpdate.update?.version, "9.9.9");
+
+  await mainWin.click('[data-mode="panel"]');
+  await mainWin.waitForSelector("#space-switcher-btn", { timeout: 5000 });
+  await mainWin.click("#space-switcher-btn");
+  await mainWin.waitForSelector("#space-menu", { timeout: 5000 });
+  assert.ok(await mainWin.locator("#space-menu [data-select-space]").count() >= 1, "Connected space appears in top-left Space Switcher");
+  assert.equal(await mainWin.locator("#space-menu [data-space-action=\"create-local\"]").count(), 1, "Create local space appears in top-left Space Switcher");
+  await mainWin.screenshot({ path: join(outDir, "06-space-menu.png") });
+  note("Unified Space Switcher menu and icon set verified (06-space-menu.png captured)");
+
+  // 8. Local Space setup view opened via top-left Space Switcher
+  await mainWin.click("#space-menu [data-space-action=\"create-local\"]");
   await mainWin.waitForSelector("#local-create-btn", { timeout: 15000 });
   assert.equal(await mainWin.locator('[data-local-state="ready"]').count(), 1, "Local space view must be in ready state");
   assert.equal(await mainWin.locator("#local-status-loading").count(), 0, "Loading state must be gone when ready");
+  assert.ok(await mainWin.locator(".engine-row .provider-mark").count() >= 1, "Detected agent engines must display provider icons");
   await mainWin.screenshot({ path: join(outDir, "04-local-space.png") });
   note("Local Space view verified and 04-local-space.png captured");
 
-  // 9. Revoking device from server is detected cleanly
+  // 8b. Direct panel launch on restart: even if launched with --mode=connect while a space is connected, must open directly on Panel
+  await electronApp.close();
+  electronApp = null;
+  const relaunchArgs = [
+    DESKTOP_DIR,
+    "--data-dir", dataDir,
+    "--locale", locale,
+    "--version-override", "0.0.1",
+    "--mode=connect",
+  ];
+  if (process.platform === "linux") relaunchArgs.push("--no-sandbox", "--disable-gpu-sandbox");
+  electronApp = await electron.launch({
+    args: relaunchArgs,
+    env: {
+      ...process.env,
+      CORA_UPDATE_FEED: `${auxBase}/releases/latest`,
+      CORA_UPDATE_DRY_INSTALL: "1",
+      CORA_DATA_DIR: dataDir,
+      CORA_LOCALE: locale,
+      CORA_APP_VERSION: "0.0.1",
+      CORA_BAR_STATE_PATH: barStateFile,
+    },
+    timeout: 45000,
+  });
+  await electronApp.firstWindow();
+  let relaunchedWin = null;
+  for (let i = 0; i < 40; i += 1) {
+    relaunchedWin = electronApp.windows().find((w) => w.url().includes("window.html")) || null;
+    if (relaunchedWin) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.ok(relaunchedWin, "relaunched main window.html opened");
+  relaunchedWin.on("pageerror", (err) => consoleErrors.push(`relaunch pageerror: ${err.message}`));
+  relaunchedWin.on("console", (msg) => { if (msg.type() === "error") consoleErrors.push(`relaunch console.error: ${msg.text()}`); });
+  await relaunchedWin.waitForSelector('[data-mode="panel"].active', { timeout: 15000 });
+  assert.equal(await relaunchedWin.locator("#space-addr").count(), 0, "Connected app must never open on Connect screen even when passed --mode=connect");
+  await relaunchedWin.waitForSelector("#panel-reload", { timeout: 10000 });
+  await relaunchedWin.screenshot({ path: join(outDir, "07-relaunch-panel.png") });
+  note("Direct Panel launch on restart (ignoring stale --mode=connect) verified (07-relaunch-panel.png captured)");
+
+  // 9. Revoking device from server is detected cleanly via panel reload
   const devicesRes = await f.request(f.alice, "/api/app/devices");
   assert.equal(devicesRes.data.devices.length, 1);
   assert.equal((await f.request(f.alice, `/api/app/devices/${devicesRes.data.devices[0].id}`, { method: "DELETE" })).status, 200);
-  await mainWin.click('[data-mode="panel"]');
-  await mainWin.click('[data-action="refresh"]');
-  await mainWin.waitForSelector("#reconnect-btn", { timeout: 10000 });
+  if (await relaunchedWin.locator("#panel-reload").count()) await relaunchedWin.click("#panel-reload").catch(() => {});
+  await relaunchedWin.waitForSelector("#reconnect-btn", { timeout: 10000 });
   note("Device revocation cleanly detected");
 
   assert.deepEqual(consoleErrors, [], `Unexpected renderer errors: ${consoleErrors.join("; ")}`);

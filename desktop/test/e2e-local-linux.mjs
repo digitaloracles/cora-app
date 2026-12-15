@@ -142,23 +142,60 @@ try {
   assert.ok(!bodyBefore.includes("Checking local environment"), "Loading copy must be gone once ready");
   console.log("[local-e2e] Verified immediate ready transition with real bundled server & Docker status");
 
-  // 3. Click "Create local space" in the real UI — NO test-spawned server!
+  // 3. Click "Create local space" in the real UI — Create button must disappear immediately and reveal the step-by-step wizard!
   console.log("[local-e2e] Clicking Create local space inside packaged app (including cora-brain-db + cora-box)...");
   await win.click("#local-create-btn");
+  await win.waitForSelector("#local-wizard", { timeout: 10000 });
+  assert.equal(await win.locator("#local-create-btn").count(), 0, "Create local space button must disappear once setup wizard starts");
+  await win.screenshot({ path: join(outDir, "local-space-wizard.png") });
+  console.log("[local-e2e] Verified step-by-step wizard mounted and Create button disappeared (local-space-wizard.png)");
 
-  // Wait for UI to transition to Running (127.0.0.1:<port>)
+  // Wait for wizard to finish and automatically open the authenticated Local Space Panel inside the app!
   await win.waitForFunction(
-    (expectedPort) => {
+    () => {
       const err = document.getElementById("local-error-msg")?.textContent || "";
       if (err) throw new Error(`Local space UI error: ${err}`);
-      const status = document.getElementById("local-status-value")?.textContent || "";
-      return status.includes(`Running (127.0.0.1:${expectedPort})`);
+      const panelPill = document.querySelector('[data-mode="panel"].active');
+      const switcher = document.getElementById("space-switcher-btn")?.textContent || "";
+      return Boolean(panelPill && switcher.includes("This computer"));
     },
-    port,
+    null,
     { timeout: 600000 },
   );
+  // Verify embedded WebContentsView for the Local Space is authenticated inside the app
+  const localPanelCheck = await electronApp.evaluate(async ({ webContents }, expectedPort) => {
+    const prefix = `http://127.0.0.1:${expectedPort}`;
+    let panelWc = null;
+    for (let i = 0; i < 40; i += 1) {
+      panelWc = webContents.getAllWebContents().find((wc) => wc.getURL().startsWith(prefix));
+      if (panelWc && !panelWc.isLoading()) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!panelWc) return { found: false };
+    const cookies = await panelWc.session.cookies.get({ name: "cora_session" });
+    const apiStateStatus = await panelWc.executeJavaScript(`fetch("/api/state", { headers: { "X-Cora": "1" }, credentials: "same-origin" }).then((r) => r.status)`);
+    return { found: true, url: panelWc.getURL(), cookieCount: cookies.length, apiStateStatus };
+  }, port);
+  assert.equal(localPanelCheck.found, true, "Local space panel WebContentsView must load inside the app");
+  assert.equal(localPanelCheck.cookieCount, 1, "Local space panel WebContentsView must have cora_session cookie");
+  assert.equal(localPanelCheck.apiStateStatus, 200, `Local space panel must be authenticated (/api/state 200), got ${localPanelCheck.apiStateStatus}`);
+  await win.screenshot({ path: join(outDir, "local-space-panel.png") });
+  console.log(`[local-e2e] Local Space auto-connected and opened authenticated inside the app panel (127.0.0.1:${port})`);
+
+  // Open top-left Space Switcher and verify This computer appears there, then open Manage local space
+  await win.click("#space-switcher-btn");
+  await win.waitForSelector("#space-menu", { timeout: 5000 });
+  const menuText = await win.locator("#space-menu").innerText();
+  assert.ok(menuText.includes("This computer"), `Space switcher must list This computer, got: ${menuText}`);
+  await win.screenshot({ path: join(outDir, "local-space-switcher.png") });
+  await win.click('#space-menu [data-space-action="manage-local"]');
+  await win.waitForFunction(
+    (expectedPort) => (document.getElementById("local-status-value")?.textContent || "").includes(`Running (127.0.0.1:${expectedPort})`),
+    port,
+    { timeout: 15000 },
+  );
   await win.screenshot({ path: join(outDir, "local-space-running.png") });
-  console.log(`[local-e2e] Packaged app UI transitioned to Running (127.0.0.1:${port})`);
+  console.log(`[local-e2e] Local Space management view verified (Running 127.0.0.1:${port})`);
 
   // 3b. Verify accurate UI reporting for systemd vs detached, Brain DB, and Agent Box
   const serviceText = (await win.locator("#local-unit-status").innerText()).trim();
@@ -229,8 +266,14 @@ try {
   console.log("[local-e2e] Older-space auto-upgrade on packaged app launch PASS");
 
   // 8. Stop local space via Stop button in the UI and confirm /healthz goes down
-  const win2 = electronApp2.windows()[0];
-  await win2.waitForSelector("#local-stop-btn", { timeout: 10000 });
+  let win2 = null;
+  for (let i = 0; i < 40; i += 1) {
+    win2 = electronApp2.windows().find((w) => w.url().includes("window.html")) || null;
+    if (win2) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.ok(win2, "relaunched window.html found");
+  await win2.waitForSelector("#local-stop-btn", { timeout: 30000 });
   await win2.click("#local-stop-btn");
   await win2.waitForFunction(
     () => (document.getElementById("local-status-value")?.textContent || "").includes("Configured (stopped)"),
