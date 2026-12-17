@@ -175,6 +175,14 @@ try {
   note(`--print after revoke → ${revoked.code}: ${revoked.stderr.trim()}`);
   assert.equal(revoked.code, 1);
   assert.match(revoked.stderr, /revocato|revoked/);
+  // 5. Launch at login status CLI check (SMAppService.mainApp).
+  const loginStatus = await app(["--launch-at-login", "status"]);
+  note(`--launch-at-login status → ${loginStatus.code}: ${loginStatus.stdout.trim()} ${loginStatus.stderr.trim()}`);
+  assert.equal(loginStatus.code, 0, loginStatus.stderr);
+  assert.match(loginStatus.stdout, /^launch-at-login: (enabled|requires-approval|not-registered|not-found)\s*$/);
+  const badLogin = await app(["--launch-at-login", "invalid-mode"]);
+  assert.equal(badLogin.code, 1, "invalid --launch-at-login mode must fail");
+
   note("E2E PASS");
 } finally {
   writeFileSync(join(outPath, "e2e.log"), log.join("\n") + "\n");

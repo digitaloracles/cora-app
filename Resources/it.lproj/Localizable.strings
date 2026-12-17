@@ -275,3 +275,11 @@
 "Hide the browser beside the panel" = "Nascondi il browser accanto al pannello";
 "Browser Beside the Panel" = "Browser accanto al pannello";
 "Browser" = "Browser";
+
+"Start at Login" = "Avvia al riavvio";
+"Start at Login (Needs Approval)…" = "Avvia al riavvio (richiede approvazione)…";
+"Approve in System Settings…" = "Approva in Impostazioni di Sistema…";
+"Allow Cora in Login Items" = "Consenti Cora negli Elementi di login";
+"macOS needs your confirmation in System Settings → General → Login Items before Cora can start automatically at login." = "macOS richiede la tua conferma in Impostazioni di Sistema → Generali → Elementi di login prima che Cora possa avviarsi automaticamente al riavvio.";
+"Open System Settings" = "Apri Impostazioni di Sistema";
+"Could not change Start at Login" = "Non riesco a cambiare Avvia al riavvio";

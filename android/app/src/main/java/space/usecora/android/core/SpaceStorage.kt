@@ -162,6 +162,13 @@ class SpaceStorage internal constructor(
         secretStore?.getString("fcm_token")?.takeIf { it.isNotBlank() }
     }.getOrNull()
 
+    fun isStartOnBootEnabled(): Boolean =
+        meta.getString("start_on_boot") == "true"
+
+    fun setStartOnBootEnabled(enabled: Boolean) {
+        meta.putString("start_on_boot", if (enabled) "true" else "false")
+    }
+
     fun consumeVersionUpgrade(currentVersion: String): Boolean {
         val prev = meta.getString("last_version")
         if (prev == currentVersion) return false

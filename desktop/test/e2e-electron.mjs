@@ -17,6 +17,8 @@ const locale = process.env.CORA_LOCALE || "it";
 mkdirSync(outDir, { recursive: true });
 const dataDir = mkdtempSync(join(tmpdir(), "cora-desktop-e2e-profile-"));
 const barStateFile = join(dataDir, "bar-state.json");
+const xdgConfigDir = join(dataDir, "xdg-config");
+mkdirSync(xdgConfigDir, { recursive: true });
 const logLines = [];
 const note = (msg) => { const line = `[e2e] ${msg}`; logLines.push(line); console.log(line); };
 
@@ -138,6 +140,7 @@ try {
       CORA_LOCALE: locale,
       CORA_APP_VERSION: "0.0.1",
       CORA_BAR_STATE_PATH: barStateFile,
+      XDG_CONFIG_HOME: xdgConfigDir,
     },
     timeout: 45000,
   });
@@ -255,6 +258,53 @@ try {
   await mainWin.waitForSelector('[data-agent]', { timeout: 15000 });
   const liveText = await mainWin.textContent("#main-pane");
   assert.ok(liveText.includes("Buzz"), "Buzz appears in Live view");
+
+  // Verify Start at login toggle end-to-end across Space Switcher menu, tray popover, bar-state.json, and real OS autostart artifact
+  await mainWin.click("#space-switcher-btn");
+  await mainWin.waitForSelector("#space-menu-autostart", { timeout: 10000 });
+  assert.equal(await mainWin.getAttribute("#space-menu-autostart", "aria-checked"), "false", "autostart starts disabled in clean profile");
+  await mainWin.click("#space-menu-autostart");
+  await mainWin.waitForSelector('#space-menu-autostart[aria-checked="true"]', { timeout: 10000 });
+  await mainWin.screenshot({ path: join(outDir, "02b-space-menu-autostart.png") });
+  if (process.platform === "linux") {
+    const desktopEntry = join(xdgConfigDir, "autostart", "cora.desktop");
+    assert.equal(existsSync(desktopEntry), true, "Linux XDG autostart desktop file must be created");
+    const entryText = readFileSync(desktopEntry, "utf8");
+    assert.match(entryText, /^Exec=.*--autostart$/m, `desktop entry Exec must include --autostart: ${entryText}`);
+    assert.match(entryText, /^X-GNOME-Autostart-enabled=true$/m);
+  } else if (process.platform === "win32") {
+    const winLogin = await electronApp.evaluate(({ app }) => {
+      const args = process.defaultApp && process.argv.length >= 2 ? [process.argv[1], "--autostart"] : ["--autostart"];
+      const formatted = args.map((v) => (/\s/.test(v) ? `"${v}"` : v));
+      return app.getLoginItemSettings({ path: process.execPath, args: formatted });
+    });
+    assert.equal(winLogin.openAtLogin, true, "Windows login item must be registered in HKCU Run");
+  }
+  const barAutostartOn = JSON.parse(readFileSync(barStateFile, "utf8"));
+  assert.equal(barAutostartOn.autostart?.supported, true);
+  assert.equal(barAutostartOn.autostart?.enabled, true, "bar-state.json must reflect autostart enabled");
+  if (popWin) {
+    await popWin.waitForSelector('#pop-autostart-toggle[aria-checked="true"]', { timeout: 10000 });
+    await popWin.screenshot({ path: join(outDir, "02c-popover-autostart.png") });
+    await popWin.click("#pop-autostart-toggle");
+    await popWin.waitForSelector('#pop-autostart-toggle[aria-checked="false"]', { timeout: 10000 });
+  } else {
+    await mainWin.click("#space-menu-autostart");
+  }
+  await mainWin.waitForSelector('#space-menu-autostart[aria-checked="false"]', { timeout: 10000 });
+  if (process.platform === "linux") {
+    assert.equal(existsSync(join(xdgConfigDir, "autostart", "cora.desktop")), false, "Linux XDG autostart desktop file must be removed when disabled");
+  } else if (process.platform === "win32") {
+    const winLoginOff = await electronApp.evaluate(({ app }) => {
+      const args = process.defaultApp && process.argv.length >= 2 ? [process.argv[1], "--autostart"] : ["--autostart"];
+      const formatted = args.map((v) => (/\s/.test(v) ? `"${v}"` : v));
+      return app.getLoginItemSettings({ path: process.execPath, args: formatted });
+    });
+    assert.equal(winLoginOff.openAtLogin, false, "Windows login item must be removed when disabled");
+  }
+  await mainWin.keyboard.press("Escape");
+  await mainWin.waitForSelector("#space-menu", { state: "detached", timeout: 5000 });
+  note(`Start at login E2E verified on ${process.platform} (02b-space-menu-autostart.png captured)`);
 
   // Verify Omarchy bar-state.json bridge published Alice's real Claude Max quotas without secrets, and pin toggle updates it
   await mainWin.waitForSelector(".pin-btn", { timeout: 10000 });
@@ -424,6 +474,7 @@ try {
       CORA_LOCALE: locale,
       CORA_APP_VERSION: "0.0.1",
       CORA_BAR_STATE_PATH: barStateFile,
+      XDG_CONFIG_HOME: xdgConfigDir,
     },
     timeout: 45000,
   });
@@ -456,6 +507,13 @@ try {
   note("ELECTRON E2E PASS");
 } finally {
   writeFileSync(join(outDir, "e2e-electron.log"), logLines.join("\n") + "\n");
+  if (electronApp && process.platform === "win32") {
+    await electronApp.evaluate(({ app }) => {
+      const args = process.defaultApp && process.argv.length >= 2 ? [process.argv[1], "--autostart"] : ["--autostart"];
+      const formatted = args.map((v) => (/\s/.test(v) ? `"${v}"` : v));
+      app.setLoginItemSettings({ openAtLogin: false, name: "CoraTest", path: process.execPath, args: formatted });
+    }).catch(() => {});
+  }
   if (electronApp) await electronApp.close().catch(() => {});
   auxServer.close();
   await f.close().catch(() => {});

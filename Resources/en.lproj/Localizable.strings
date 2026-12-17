@@ -23,3 +23,11 @@
 "Hide the browser beside the panel" = "Hide the browser beside the panel";
 "Browser Beside the Panel" = "Browser Beside the Panel";
 "Browser" = "Browser";
+
+"Start at Login" = "Start at Login";
+"Start at Login (Needs Approval)…" = "Start at Login (Needs Approval)…";
+"Approve in System Settings…" = "Approve in System Settings…";
+"Allow Cora in Login Items" = "Allow Cora in Login Items";
+"macOS needs your confirmation in System Settings → General → Login Items before Cora can start automatically at login." = "macOS needs your confirmation in System Settings → General → Login Items before Cora can start automatically at login.";
+"Open System Settings" = "Open System Settings";
+"Could not change Start at Login" = "Could not change Start at Login";

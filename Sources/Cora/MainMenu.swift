@@ -43,6 +43,7 @@ final class MainMenu: NSObject, NSMenuItemValidation {
         let menu = NSMenu(title: "Cora")
         menu.addItem(item(String(localized: "About Cora"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp))
         menu.addItem(item(String(localized: "Check for Updates…"), #selector(checkForUpdates), target: self))
+        menu.addItem(item(String(localized: "Start at Login"), #selector(toggleLaunchAtLogin), target: self))
         menu.addItem(.separator())
         let services = NSMenuItem(title: String(localized: "Services"), action: nil, keyEquivalent: "")
         services.submenu = NSMenu(title: services.title)
@@ -116,6 +117,7 @@ final class MainMenu: NSObject, NSMenuItemValidation {
     @objc private func newTab() { browser.newTab() }
     @objc private func toggleSide() { browser.toggleSide() }
     @objc private func checkForUpdates() { Updater.shared.checkFromMenu() }
+    @objc private func toggleLaunchAtLogin() { LaunchAtLogin.shared.toggle() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -123,6 +125,14 @@ final class MainMenu: NSObject, NSMenuItemValidation {
             let updater = Updater.shared
             menuItem.title = updater.newVersion.map { String(format: String(localized: "Update to Cora %@…"), $0) } ?? String(localized: "Check for Updates…")
             return !updater.busy
+        case #selector(toggleLaunchAtLogin):
+            let login = LaunchAtLogin.shared
+            login.refresh()
+            menuItem.state = login.isEnabled ? .on : (login.needsApproval ? .mixed : .off)
+            menuItem.title = login.needsApproval
+                ? String(localized: "Start at Login (Needs Approval)…")
+                : String(localized: "Start at Login")
+            return login.isSupported
         case #selector(toggleLinksInApp):
             menuItem.state = LinkOpening.inApp ? .on : .off
             return true

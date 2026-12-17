@@ -376,6 +376,7 @@ export function buildBarSnapshot({
   appCommand = "cora",
   running = true,
   update = null,
+  autostart = null,
   updatedAt = new Date().toISOString(),
 } = {}) {
   let workingCount = 0;
@@ -516,6 +517,13 @@ export function buildBarSnapshot({
         stage: String(update.stage || "idle"),
         percent: Number(update.percent) || 0,
         error: String(update.error || ""),
+      }
+      : null,
+    autostart: autostart && autostart.supported
+      ? {
+        supported: true,
+        enabled: Boolean(autostart.enabled),
+        status: String(autostart.status || (autostart.enabled ? "enabled" : "disabled")),
       }
       : null,
     spaces: spaceViews,

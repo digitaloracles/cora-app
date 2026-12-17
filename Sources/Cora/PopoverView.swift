@@ -178,6 +178,7 @@ struct PopoverView: View {
                     Button(String(localized: "Disconnect this Mac from \(connection.host)")) { Task { await store.disconnect() } }
                     Divider()
                 }
+                StartAtLoginMenuItems(launchAtLogin: LaunchAtLogin.shared)
                 if let updater {
                     Button(updater.newVersion.map { String(format: String(localized: "Update to Cora %@…"), $0) } ?? String(localized: "Check for Updates…")) { updater.checkFromMenu() }
                 } else {
@@ -374,6 +375,25 @@ struct ThreadRow: View {
 private struct ContentHeight: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct StartAtLoginMenuItems: View {
+    @ObservedObject var launchAtLogin: LaunchAtLogin
+
+    var body: some View {
+        if launchAtLogin.isSupported {
+            Toggle(String(localized: "Start at Login"), isOn: Binding(
+                get: { launchAtLogin.isEnabled },
+                set: { launchAtLogin.setEnabled($0) }
+            ))
+            if launchAtLogin.needsApproval {
+                Button(String(localized: "Approve in System Settings…")) {
+                    launchAtLogin.openSystemSettings()
+                }
+            }
+            Divider()
+        }
+    }
 }
 
 /// The popover of the space on screen; it follows the switcher.

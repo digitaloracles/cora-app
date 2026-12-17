@@ -81,6 +81,11 @@ Panel {
     Quickshell.execDetached([coraCommand(), "--cora-install-update"])
   }
 
+  function toggleAutostart() {
+    if (!cora.running) return
+    Quickshell.execDetached([coraCommand(), "--cora-toggle-autostart"])
+  }
+
   function refreshCora() {
     stateFile.reread()
     root.nowMs = Date.now()
@@ -924,6 +929,53 @@ Panel {
                     }
                   }
                 }
+              }
+            }
+          }
+
+          // ---- Start at login toggle (Omarchy / Hyprland + XDG) ------------
+          PanelSeparator {
+            visible: root.cora.running && Boolean(root.cora.autostart && root.cora.autostart.supported)
+            foreground: root.foreground
+          }
+
+          RowLayout {
+            visible: root.cora.running && Boolean(root.cora.autostart && root.cora.autostart.supported)
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
+              textFormat: Text.PlainText
+              renderType: Text.NativeRendering
+              Layout.fillWidth: true
+              text: "Start at login"
+              color: root.foreground
+              opacity: 0.88
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            Rectangle {
+              id: autostartPill
+              property bool isOn: Boolean(root.cora.autostart && root.cora.autostart.enabled)
+              implicitWidth: 32
+              implicitHeight: 18
+              radius: 9
+              color: isOn ? root.brandAccent : root.surfaceTrack
+
+              Rectangle {
+                width: 14
+                height: 14
+                radius: 7
+                y: 2
+                x: autostartPill.isOn ? 16 : 2
+                color: "#ffffff"
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.toggleAutostart()
               }
             }
           }

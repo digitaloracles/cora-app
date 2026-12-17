@@ -34,6 +34,7 @@ function emptyState() {
     openQuestions: 0,
     activePlans: 0,
     update: null,
+    autostart: null,
     spaces: [],
     barGroups: []
   };
@@ -62,6 +63,11 @@ function parseState(rawText) {
         stage: String(parsed.update.stage || "idle"),
         percent: Number(parsed.update.percent) || 0,
         error: String(parsed.update.error || "")
+      } : null,
+      autostart: parsed.autostart && typeof parsed.autostart === "object" && parsed.autostart.supported ? {
+        supported: true,
+        enabled: parsed.autostart.enabled === true,
+        status: String(parsed.autostart.status || (parsed.autostart.enabled === true ? "enabled" : "disabled"))
       } : null,
       spaces: Array.isArray(parsed.spaces) ? parsed.spaces : [],
       barGroups: Array.isArray(parsed.barGroups) ? parsed.barGroups : []

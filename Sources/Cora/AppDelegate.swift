@@ -38,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !local.exists && Storage.loadConnections().isEmpty { showWindow(agent: nil) }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        LaunchAtLogin.shared.refresh()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { showWindow(agent: nil) }
         return true

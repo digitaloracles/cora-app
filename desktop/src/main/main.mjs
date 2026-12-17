@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AUTOSTART_FLAG, AutostartManager } from "../core/autostart.mjs";
 import { CoraClient, exchangePairing } from "../core/client.mjs";
 import { getDictionary, resolveLocale, t } from "../core/i18n.mjs";
 import { LocalSpaceManager, LOCAL_SERVER } from "../core/local-space.mjs";
@@ -34,6 +35,7 @@ const CUSTOM_DATA_DIR = parseArgValue("--data-dir") || process.env.CORA_DATA_DIR
 const LOCALE = resolveLocale(parseArgValue("--locale") || process.env.CORA_LOCALE || "");
 const APP_VERSION = parseArgValue("--version-override") || process.env.CORA_APP_VERSION || PKG.version;
 const OPEN_POPOVER_AT_START = process.argv.includes("--open-popover");
+const AUTOSTART_LAUNCH = process.argv.includes(AUTOSTART_FLAG);
 const START_MODE = parseArgValue("--mode") || "";
 const BAR_STATE_OVERRIDE = parseArgValue("--bar-state-path") || process.env.CORA_BAR_STATE_PATH || "";
 
@@ -50,7 +52,7 @@ if (process.argv.includes("--version") || process.argv.includes("-v")) {
   process.exit(0);
 }
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
-  console.log(`Cora ${APP_VERSION} — Desktop client\nUsage: cora [cora://connect?...] [--mode panel|live|plans|local|connect] [--locale en|it] [--version]`);
+  console.log(`Cora ${APP_VERSION} — Desktop client\nUsage: cora [cora://connect?...] [--mode panel|live|plans|local|connect] [--autostart] [--locale en|it] [--version]`);
   process.exit(0);
 }
 
@@ -213,6 +215,27 @@ class CoraDesktopApp {
       resourcesPath: process.resourcesPath || "",
       serverSrc: process.env.CORA_SERVER_SRC || "",
     });
+    const loginItemArgs = process.defaultApp && process.argv.length >= 2
+      ? [process.argv[1], AUTOSTART_FLAG]
+      : [AUTOSTART_FLAG];
+    this.autostart = new AutostartManager({
+      platform: process.platform,
+      resolveCommand: () => (process.platform === "linux" ? resolveAppCommand() : process.execPath),
+      loginItemArgs,
+      windowsRegistryName: CUSTOM_DATA_DIR ? "CoraTest" : "Cora",
+      electronApp: app,
+    });
+    this.autostartState = {
+      supported: false,
+      enabled: false,
+      registered: false,
+      requiresApproval: false,
+      status: "unsupported",
+      method: "unsupported",
+      targetPath: "",
+      hyprlandPath: "",
+      error: "",
+    };
     this.mainWindow = null;
     this.popoverWindow = null;
     this.tray = null;
@@ -262,18 +285,22 @@ class CoraDesktopApp {
   async start() {
     this.#registerProtocol();
     this.#checkVersionMigration();
+    this.autostartState = CUSTOM_DATA_DIR ? this.autostart.getStatus() : this.autostart.reconcile();
     this.#installMenu();
     this.#registerIpc();
     this.omarchyBarActive = process.platform === "linux" && !CUSTOM_DATA_DIR && isOmarchyEnvironment();
-    this.#createMainWindow();
     if (!this.omarchyBarActive) this.#createTray();
+
+    // Load saved spaces before creating the window so --autostart knows whether to stay hidden in tray/bar.
+    const savedSpaces = this.storage.listSpaces();
+    const hasExistingSpace = savedSpaces.length > 0 || this.localSpace.exists();
+    const startHidden = AUTOSTART_LAUNCH && hasExistingSpace && (this.omarchyBarActive || Boolean(this.tray));
+    this.#createMainWindow({ show: !startHidden });
     if (OPEN_POPOVER_AT_START) this.openPopover();
 
-    // Load saved spaces
-    for (const conn of this.storage.listSpaces()) {
+    for (const conn of savedSpaces) {
       this.#attachSpace(conn);
     }
-    const hasExistingSpace = this.spaces.size > 0 || this.localSpace.exists();
     if (START_MODE === "live" || START_MODE === "plans" || START_MODE === "local") {
       this.mode = START_MODE;
     } else if (START_MODE === "connect") {
@@ -346,8 +373,19 @@ class CoraDesktopApp {
         this.installUpdate().catch(() => {});
         return;
       }
+      if (list.includes("--cora-toggle-autostart")) {
+        this.setAutostart(!this.autostartState.enabled);
+        return;
+      }
       if (list.includes("--cora-refresh") || list.includes("--refresh")) {
         this.refreshAllSpaces().catch(() => {});
+        return;
+      }
+      if (
+        list.includes(AUTOSTART_FLAG)
+        && !list.some((arg) => typeof arg === "string" && arg.startsWith("cora://"))
+        && !parseArgValue("--mode", list)
+      ) {
         return;
       }
       const hasExisting = this.spaces.size > 0 || this.localSpace.exists();
@@ -390,6 +428,14 @@ class CoraDesktopApp {
           { label: `${dict.appName} ${APP_VERSION}`, enabled: false },
           { label: dict.refresh, accelerator: "CmdOrCtrl+R", click: () => this.refreshSelected() },
           { label: "Check for Updates…", click: () => this.checkForUpdates() },
+          ...(this.autostartState.supported
+            ? [{
+              label: dict.startAtLogin,
+              type: "checkbox",
+              checked: Boolean(this.autostartState.enabled),
+              click: (item) => this.setAutostart(item.checked),
+            }]
+            : []),
           { type: "separator" },
           { label: dict.quit, accelerator: "CmdOrCtrl+Q", click: () => app.quit() },
         ],
@@ -419,7 +465,7 @@ class CoraDesktopApp {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   }
 
-  #createMainWindow() {
+  #createMainWindow({ show = true } = {}) {
     const icon = existsSync(ICON_PATH) ? nativeImage.createFromPath(ICON_PATH) : undefined;
     this.mainWindow = new BrowserWindow({
       width: 1200,
@@ -428,7 +474,7 @@ class CoraDesktopApp {
       minHeight: 480,
       title: "Cora",
       icon,
-      show: true,
+      show: Boolean(show),
       autoHideMenuBar: process.platform === "linux",
       backgroundColor: "#141416",
       webPreferences: {
@@ -449,7 +495,8 @@ class CoraDesktopApp {
     this.mainWindow.on("unmaximize", scheduleLayout);
     this.mainWindow.on("enter-full-screen", scheduleLayout);
     this.mainWindow.on("leave-full-screen", scheduleLayout);
-    this.mainWindow.on("show", () => { scheduleLayout(); this.pageBridge.scheduleReport(); });
+    this.mainWindow.on("show", () => { scheduleLayout(); this.pageBridge.scheduleReport(); this.refreshAutostart({ silent: true }); });
+    this.mainWindow.on("focus", () => this.refreshAutostart({ silent: true }));
     this.mainWindow.on("hide", () => this.pageBridge.scheduleReport());
     this.mainWindow.on("minimize", () => this.pageBridge.scheduleReport());
     this.mainWindow.on("restore", () => this.pageBridge.scheduleReport());
@@ -464,15 +511,50 @@ class CoraDesktopApp {
       this.tray = new Tray(icon);
       this.tray.setToolTip("Cora");
       this.tray.on("click", () => this.togglePopover());
-      this.tray.setContextMenu(Menu.buildFromTemplate([
-        { label: "Open Cora", click: () => this.showMainWindow() },
-        { label: "Live", click: () => { this.setMode("live"); this.showMainWindow(); } },
-        { type: "separator" },
-        { label: "Quit Cora", click: () => app.quit() },
-      ]));
+      this.#refreshTrayMenu();
     } catch {
       this.tray = null;
     }
+  }
+
+  #refreshTrayMenu() {
+    if (!this.tray) return;
+    const dict = getDictionary(LOCALE);
+    const items = [
+      { label: dict.openPanel, click: () => this.showMainWindow() },
+      { label: dict.live, click: () => { this.setMode("live"); this.showMainWindow(); } },
+      { type: "separator" },
+    ];
+    if (this.autostartState.supported) {
+      items.push({
+        label: dict.startAtLogin,
+        type: "checkbox",
+        checked: Boolean(this.autostartState.enabled),
+        click: (menuItem) => this.setAutostart(menuItem.checked),
+      });
+      items.push({ type: "separator" });
+    }
+    items.push({ label: dict.quit, click: () => app.quit() });
+    this.tray.setContextMenu(Menu.buildFromTemplate(items));
+  }
+
+  refreshAutostart({ silent = false } = {}) {
+    const prev = JSON.stringify(this.autostartState);
+    this.autostartState = this.autostart.getStatus();
+    if (!silent || JSON.stringify(this.autostartState) !== prev) {
+      this.#installMenu();
+      this.#refreshTrayMenu();
+      this.broadcastState();
+    }
+    return this.autostartState;
+  }
+
+  setAutostart(enabled) {
+    this.autostartState = this.autostart.setEnabled(Boolean(enabled));
+    this.#installMenu();
+    this.#refreshTrayMenu();
+    this.broadcastState();
+    return this.autostartState;
   }
 
   openPopover() {
@@ -923,6 +1005,7 @@ class CoraDesktopApp {
         appCommand: resolveAppCommand(),
         running,
         update: state?.update || null,
+        autostart: state?.autostart || this.autostartState,
       });
       writeBarState(snap, BAR_STATE_OVERRIDE ? { path: BAR_STATE_OVERRIDE } : {});
     } catch {}
@@ -1162,6 +1245,7 @@ class CoraDesktopApp {
       pairing: this.pairingState,
       unrequested: this.unrequestedLink ? { server: this.unrequestedLink.server, host: new URL(this.unrequestedLink.server).host } : null,
       update: this.updateState,
+      autostart: this.autostartState,
       localSpace: this.localStatus,
       localStatusError: this.localStatusError,
       localProgress: this.localProgress,
@@ -1460,6 +1544,8 @@ class CoraDesktopApp {
       if (!CUSTOM_DATA_DIR) shell.openExternal(url).catch(() => {});
       return { ok: true, url };
     });
+    ipcMain.handle("cora:get-autostart", () => this.refreshAutostart());
+    ipcMain.handle("cora:set-autostart", (_e, enabled) => this.setAutostart(Boolean(enabled)));
     ipcMain.handle("cora:quit", () => { app.quit(); return { ok: true }; });
   }
 }
