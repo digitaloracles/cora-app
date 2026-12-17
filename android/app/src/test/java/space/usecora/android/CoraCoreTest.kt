@@ -18,6 +18,7 @@ import space.usecora.android.core.Notice
 import space.usecora.android.core.NoticeRoute
 import space.usecora.android.core.Plan
 import space.usecora.android.core.QuotaLevel
+import space.usecora.android.boot.BootReconnectRunner
 import space.usecora.android.core.SpaceOrigin
 import space.usecora.android.core.KeyValueStore
 import space.usecora.android.core.SecureStorageUnavailableException
@@ -253,5 +254,84 @@ class CoraCoreTest {
         assertEquals("fcm_real_token_xyz", storage.getFcmToken())
         // Secrets must live only in the encrypted store, never in meta
         assertTrue(meta.strings.values.none { it.contains("cora_app_new_token") || it.contains("sess456") || it.contains("fcm_real_token_xyz") })
+    }
+
+    @Test
+    fun `SpaceStorage persists start-on-boot preference defaulting to false`() {
+        val meta = MemoryKeyValueStore()
+        val encrypted = MemoryKeyValueStore()
+        val storage = SpaceStorage(
+            meta = meta,
+            openEncryptedSecrets = { encrypted },
+            resetEncryptedSecrets = { encrypted.clear() },
+        )
+        assertFalse(storage.isStartOnBootEnabled())
+        storage.setStartOnBootEnabled(true)
+        assertTrue(storage.isStartOnBootEnabled())
+        storage.setStartOnBootEnabled(false)
+        assertFalse(storage.isStartOnBootEnabled())
+    }
+
+    @Test
+    fun `BootReconnectRunner skips when disabled and re-registers push plus surfaces unanswered questions when enabled`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val origin = server.url("").toString().trimEnd('/')
+            val meta = MemoryKeyValueStore()
+            val encrypted = MemoryKeyValueStore()
+            val storage = SpaceStorage(
+                meta = meta,
+                openEncryptedSecrets = { encrypted },
+                resetEncryptedSecrets = { encrypted.clear() },
+            )
+            storage.saveSpace(
+                StoredSpace(origin, "notseb", "Seb", "seb@example.com", "dev_boot"),
+                "cora_app_boot_token",
+                null,
+            )
+            storage.saveFcmToken("fcm_boot_token_123")
+            storage.markDismissed(origin, "ch_dismissed")
+
+            // Disabled by default: performs zero network requests
+            val skipped = BootReconnectRunner(storage).run()
+            assertTrue(skipped.skipped)
+            assertEquals(0, server.requestCount)
+
+            // Enable start-on-boot and enqueue push + snapshot responses
+            storage.setStartOnBootEnabled(true)
+            server.enqueue(MockResponse().setResponseCode(200).setBody("{\"ok\":true}"))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    "{\"version\":1,\"space\":{\"name\":\"notseb\",\"origin\":\"$origin\"}," +
+                        "\"user\":{\"id\":\"u1\",\"name\":\"Seb\",\"email\":\"\",\"role\":\"owner\"}," +
+                        "\"requests\":[" +
+                        "{\"id\":\"ch_dismissed\",\"agentId\":\"ag_1\",\"agentName\":\"Buzz\",\"question\":\"Old?\",\"choices\":[\"Yes\"]}," +
+                        "{\"id\":\"ch_active\",\"agentId\":\"ag_1\",\"agentName\":\"Buzz\",\"question\":\"Deploy after reboot?\",\"choices\":[\"Yes\",\"No\"]}" +
+                        "]}"
+                )
+            )
+
+            val notified = mutableListOf<String>()
+            val report = BootReconnectRunner(
+                storage = storage,
+                onQuestionPending = { _, choice -> notified += choice.id },
+            ).run()
+
+            assertFalse(report.skipped)
+            assertEquals(1, report.spacesChecked)
+            assertEquals(1, report.pushRegistered)
+            assertEquals(1, report.snapshotsRefreshed)
+            assertEquals(1, report.pendingQuestions)
+            assertEquals(listOf("ch_active"), notified)
+
+            val pushReq = server.takeRequest()
+            assertEquals("/app/v1/push", pushReq.path)
+            assertTrue(pushReq.body.readUtf8().contains("fcm_boot_token_123"))
+            val snapReq = server.takeRequest()
+            assertEquals("/app/v1/snapshot", snapReq.path)
+        } finally {
+            server.shutdown()
+        }
     }
 }

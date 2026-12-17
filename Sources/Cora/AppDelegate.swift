@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Load saved spaces before `panel` initializes so remote-only setups never flash the welcome screen.
+        spaces.start()
         menu = MainMenu(browser: panel.browser)
         PageBridge.shared.browser = panel.browser
         PageBridge.shared.windowVisible = { [weak self] in
@@ -31,11 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status = StatusItemController(spaces: spaces)
         status?.openWindow = { [weak self] id in self?.showWindow(agent: id) }
         local.onConnect = { [weak self] link in self?.spaces.handle(link) }
-        spaces.start()
         Updater.shared.start()
         Task { await local.ensureRunning() }
         // The first launch has no space yet: the window asks where it runs.
         if !local.exists && Storage.loadConnections().isEmpty { showWindow(agent: nil) }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        LaunchAtLogin.shared.refresh()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -73,7 +78,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task { @MainActor in NSApp.setActivationPolicy(.accessory) }
             }
         }
-        if agent != nil || panel.screen == .panel && panel.browser.web.url == nil { panel.showAgent(agent) }
+        if agent != nil || (panel.screen == .welcome && panel.preferredTarget() != nil) || (panel.screen == .panel && panel.browser.web.url == nil) {
+            panel.showAgent(agent)
+        }
         NSApp.setActivationPolicy(.regular)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

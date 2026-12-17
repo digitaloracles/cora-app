@@ -349,8 +349,18 @@ final class PanelModel: ObservableObject {
             spaces.objectWillChange.sink { [weak self] _ in DispatchQueue.main.async { self?.spacesChanged() } },
             local.objectWillChange.sink { [weak self] _ in DispatchQueue.main.async { self?.objectWillChange.send() } },
         ]
-        if local.exists { target = .local; screen = .panel }
-        else if let first = remotes.first { target = .remote(first); screen = .panel }
+        if let initial = preferredTarget() {
+            target = initial
+            screen = .panel
+        }
+    }
+
+    func preferredTarget() -> PanelTarget? {
+        switch PanelLink.initialChoice(selected: spaces.current.connection?.server, localExists: local.exists, remotes: remotes) {
+        case .local: return .local
+        case .remote(let url): return .remote(url)
+        case .welcome: return nil
+        }
     }
 
     /// The spaces on servers this Mac is connected to.
@@ -383,8 +393,7 @@ final class PanelModel: ObservableObject {
 
     /// An agent the menu bar asked for, in the panel of the space the menu bar shows.
     func showAgent(_ id: String?) {
-        let server = spaces.current.connection?.server
-        let wanted: PanelTarget? = server.map { Space.isLoopback($0) ? .local : .remote($0) } ?? target
+        let wanted: PanelTarget? = preferredTarget() ?? target
         guard let wanted else { return }
         let page = id.flatMap { $0.hasPrefix("#") ? nil : "#/agent/\($0)/chat" } ?? ""
         if page.isEmpty, wanted == target, browser.web.url != nil { screen = .panel; return }
@@ -416,8 +425,19 @@ final class PanelModel: ObservableObject {
 
     private func spacesChanged() {
         objectWillChange.send()
-        guard screen == .connectRemote, let server = remotes.first(where: { !remotesBefore.contains($0) }) else { return }
-        show(.remote(server))
+        if screen == .connectRemote, let server = remotes.first(where: { !remotesBefore.contains($0) }) {
+            show(.remote(server))
+            return
+        }
+        if screen == .welcome, let preferred = preferredTarget() {
+            target = preferred
+            screen = .panel
+            return
+        }
+        if screen == .panel, preferredTarget() == nil {
+            target = nil
+            screen = .welcome
+        }
     }
 }
 

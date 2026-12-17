@@ -5,7 +5,7 @@ import SwiftUI
 /// The app from the command line: connect, read, watch the live stream, render its views. Used by CI and for checks.
 enum CLI {
     enum Command {
-        case connect(String), print(String?), spaces, watch(TimeInterval), disconnect(String?), renderPreview(String), renderLive(String), version, answer(String, Int), checkUpdate, installUpdate(String?)
+        case connect(String), print(String?), spaces, watch(TimeInterval), disconnect(String?), renderPreview(String), renderLive(String), version, answer(String, Int), checkUpdate, installUpdate(String?), launchAtLogin(String?)
     }
 
     static func command(_ arguments: [String]) -> Command? {
@@ -22,6 +22,7 @@ enum CLI {
         case "--version": return .version
         case "--check-update": return .checkUpdate
         case "--install-update": return .installUpdate(value)
+        case "--launch-at-login": return .launchAtLogin(value)
         case "--answer":
             guard let id = value, let index = arguments.dropFirst(2).first.flatMap({ Int($0) }) else { return nil }
             return .answer(id, index)
@@ -35,6 +36,21 @@ enum CLI {
             switch command {
             case .version:
                 Swift.print(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
+            case .launchAtLogin(let mode):
+                let controller = LaunchAtLoginController()
+                let trimmed = (mode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                switch trimmed {
+                case "", "status":
+                    Swift.print("launch-at-login: \(controller.status().rawValue)")
+                case "on", "enable", "enabled", "true", "1":
+                    let next = try controller.setEnabled(true)
+                    Swift.print("launch-at-login: \(next.rawValue)")
+                case "off", "disable", "disabled", "false", "0":
+                    let next = try controller.setEnabled(false)
+                    Swift.print("launch-at-login: \(next.rawValue)")
+                default:
+                    throw ClientError.http(400, "Unknown --launch-at-login mode: \(trimmed). Use status, on, or off.")
+                }
             case .checkUpdate:
                 let installed = Updater.bundleVersion
                 let release = try await AppUpdates.latest(installed: installed)

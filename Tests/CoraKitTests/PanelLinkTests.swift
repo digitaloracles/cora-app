@@ -61,4 +61,16 @@ import Testing
             #expect(!PanelLink.browserDestination(url, from: local))
         }
     }
+
+    @Test func initialPanelChoiceOpensRemoteDirectlyWithoutLocalSpace() throws {
+        let remote = try #require(URL(string: "https://notseb.usecora.space"))
+        let local = try #require(URL(string: "http://127.0.0.1:4370"))
+
+        #expect(PanelLink.initialChoice(selected: remote, localExists: false, remotes: [remote]) == .remote(remote))
+        #expect(PanelLink.initialChoice(selected: nil, localExists: false, remotes: [remote]) == .remote(remote))
+        #expect(PanelLink.initialChoice(selected: remote, localExists: true, remotes: [remote]) == .remote(remote))
+        #expect(PanelLink.initialChoice(selected: local, localExists: true, remotes: [remote]) == .local)
+        #expect(PanelLink.initialChoice(selected: nil, localExists: true, remotes: [remote]) == .local)
+        #expect(PanelLink.initialChoice(selected: nil, localExists: false, remotes: []) == .welcome)
+    }
 }

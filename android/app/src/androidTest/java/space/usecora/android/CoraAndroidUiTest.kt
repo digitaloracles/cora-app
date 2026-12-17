@@ -1,6 +1,15 @@
 package space.usecora.android
 
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import org.junit.Assert.assertEquals
+import space.usecora.android.boot.BootReceiver
+import space.usecora.android.boot.BootReceiverControl
+import space.usecora.android.core.SpaceStorage
 import android.graphics.Bitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -134,6 +143,42 @@ class CoraAndroidUiTest {
             composeRule.onNodeWithTag("plans_list").assertIsDisplayed()
             composeRule.onNodeWithText("Play Internal release").assertIsDisplayed()
             saveScreenshot("05-notice-plan")
+        }
+    }
+
+    @Test
+    fun startOnBootToggleUpdatesPreferenceAndBootReceiverComponent() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val receiver = ComponentName(context, BootReceiver::class.java)
+        BootReceiverControl.setEnabled(context, SpaceStorage(context), false)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra("cora_demo", true)
+            putExtra("cora_demo_tab", "AGENTS")
+            putExtra("cora_demo_locale", "en")
+        }
+        ActivityScenario.launch<MainActivity>(intent).use {
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("space_selector").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("start_on_boot_switch").assertIsDisplayed()
+            composeRule.onNodeWithTag("start_on_boot_switch").assertIsOff()
+
+            composeRule.onNodeWithTag("start_on_boot_switch").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("start_on_boot_switch").assertIsOn()
+            assertEquals(
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                context.packageManager.getComponentEnabledSetting(receiver),
+            )
+            saveScreenshot("09-en-spaces-start-on-boot")
+
+            composeRule.onNodeWithTag("start_on_boot_switch").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("start_on_boot_switch").assertIsOff()
+            assertEquals(
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                context.packageManager.getComponentEnabledSetting(receiver),
+            )
         }
     }
 }

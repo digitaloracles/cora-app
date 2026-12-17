@@ -38,4 +38,6 @@
     <string name="revoked">Questo dispositivo è stato revocato dallo spazio. Accedi di nuovo per ricollegarti.</string>
     <string name="notification_channel_name">Avvisi Cora</string>
     <string name="notification_channel_desc">Domande degli agenti, piani bloccati e avvisi sulle quote</string>
+    <string name="start_on_boot">Avvia al riavvio</string>
+    <string name="start_on_boot_desc">Ricollega spazi e avvisi dopo il riavvio del dispositivo</string>
 </resources>

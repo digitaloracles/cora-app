@@ -46,5 +46,7 @@ contextBridge.exposeInMainWorld("coraDesktop", {
   localSpaceOpen: () => ipcRenderer.invoke("cora:local-open"),
   localSpaceOpenExternal: () => ipcRenderer.invoke("cora:local-open-external"),
   localWizardReset: () => ipcRenderer.invoke("cora:local-wizard-reset"),
+  getAutostart: () => ipcRenderer.invoke("cora:get-autostart"),
+  setAutostart: (enabled) => ipcRenderer.invoke("cora:set-autostart", Boolean(enabled)),
   quitApp: () => ipcRenderer.invoke("cora:quit"),
 });

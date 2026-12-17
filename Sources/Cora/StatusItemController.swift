@@ -32,6 +32,7 @@ final class StatusItemController: NSObject {
     @objc func toggle() {
         guard let button = item.button else { return }
         if popover.isShown { popover.performClose(nil); return }
+        LaunchAtLogin.shared.refresh()
         let store = spaces.current
         Task { if let at = store.refreshedAt, Date().timeIntervalSince(at) > 30 { await store.refresh() } }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

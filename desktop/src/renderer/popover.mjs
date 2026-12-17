@@ -69,7 +69,29 @@ function render() {
     </div>
   ` : "";
 
+  const auto = state.autostart;
+  const autoOn = Boolean(auto?.enabled);
+  const autoSub = auto?.error
+    ? auto.error
+    : (auto?.requiresApproval ? tr("startAtLoginDisabledByOs") : "");
+  const autoSubCls = auto?.error ? "space-menu-toggle-sub-error" : "space-menu-toggle-sub-warn";
+  const autostartFooter = auto?.supported ? `
+    <div class="popover-footer">
+      <button type="button" class="popover-footer-toggle" id="pop-autostart-toggle" role="switch" aria-checked="${autoOn ? "true" : "false"}">
+        <span class="popover-footer-toggle-main">
+          <span class="space-menu-icon" style="${autoOn ? "color:var(--accent)" : ""}">${icon("power", { size: 14 })}</span>
+          <span class="popover-footer-toggle-copy">
+            <span>${esc(tr("startAtLogin"))}</span>
+            ${autoSub ? `<span class="small ${autoSubCls}">${esc(autoSub)}</span>` : ""}
+          </span>
+        </span>
+        <span class="switch-track ${autoOn ? "on" : ""}" aria-hidden="true"><span class="switch-thumb"></span></span>
+      </button>
+    </div>
+  ` : "";
+
   root.innerHTML = `
+    <div class="popover-shell">
     <div class="popover-header">
       <div style="display:flex;align-items:center;gap:8px;min-width:0">
         <div class="brand-mark"><img src="../../assets/icon.svg" alt="Cora" /></div>
@@ -162,10 +184,13 @@ function render() {
         </div>
       ` : ""}
     </div>
+    ${autostartFooter}
+    </div>
   `;
 
   document.getElementById("pop-open")?.addEventListener("click", () => window.coraDesktop.openMainWindow("panel"));
   document.getElementById("pop-quit")?.addEventListener("click", () => window.coraDesktop.quitApp());
+  document.getElementById("pop-autostart-toggle")?.addEventListener("click", () => window.coraDesktop.setAutostart(!state.autostart?.enabled));
   document.getElementById("pop-update")?.addEventListener("click", () => {
     window.coraDesktop.installUpdate();
   });

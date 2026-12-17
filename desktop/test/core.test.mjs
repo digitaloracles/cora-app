@@ -19,6 +19,7 @@ import { BRAIN_CONTAINER, BRAIN_DATABASE, BRAIN_USER, LocalSpaceManager, SYSTEMD
 import { normalizeBrowserAddress, plainJson, sanitizeAgentColor } from "../src/main/page-bridge.mjs";
 import { describeLocalSpaceView } from "../src/core/local-space-view.mjs";
 import { t } from "../src/core/i18n.mjs";
+import { AUTOSTART_FLAG, AutostartManager, buildDesktopEntry, escapeDesktopExecArg, escapePosixShellArg, formatWindowsLoginArg, hyprlandAutostartFile, parseDesktopEntryEnabled, xdgAutostartFile } from "../src/core/autostart.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(__dirname, "..", "..", "Tests", "CoraKitTests", "Fixtures");
@@ -1232,4 +1233,168 @@ test("LocalSpaceManager signIn and pairApp authenticate and exchange pairing wit
     if (server) server.close();
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+
+test("AutostartManager Linux XDG creates, reads, respects GNOME disabled flag, reconciles, and cleans up", () => {
+  const work = mkdtempSync(join(tmpdir(), "cora-autostart-xdg-"));
+  try {
+    const env = { XDG_CONFIG_HOME: join(work, "config") };
+    let currentCmd = "/home/user/My Apps/Cora-linux-x86_64.AppImage";
+    const mgr = new AutostartManager({
+      platform: "linux",
+      homeDir: work,
+      env,
+      resolveCommand: () => currentCmd,
+    });
+
+    const initial = mgr.getStatus();
+    assert.equal(initial.supported, true);
+    assert.equal(initial.enabled, false);
+    assert.equal(initial.method, "xdg-autostart");
+
+    const on = mgr.setEnabled(true);
+    assert.equal(on.enabled, true);
+    assert.equal(on.status, "enabled");
+    const desktopFile = xdgAutostartFile({ homeDir: work, env });
+    assert.equal(existsSync(desktopFile), true);
+    const content = readFileSync(desktopFile, "utf8");
+    assert.match(content, /^Exec="\/home\/user\/My Apps\/Cora-linux-x86_64\.AppImage" --autostart$/m);
+    assert.match(content, /^X-GNOME-Autostart-enabled=true$/m);
+    assert.ok(!content.includes("NotShowIn=Hyprland;"));
+    assert.equal(parseDesktopEntryEnabled(content), true);
+
+    // Reconcile refreshes Exec= when binary path changes
+    currentCmd = "/home/user/.local/bin/cora";
+    const reconciled = mgr.reconcile();
+    assert.equal(reconciled.enabled, true);
+    assert.match(readFileSync(desktopFile, "utf8"), /^Exec=\/home\/user\/\.local\/bin\/cora --autostart$/m);
+
+    // Respect external desktop disable flags (GNOME Tweaks / KDE Autostart)
+    writeFileSync(desktopFile, content.replace("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled=false"));
+    assert.equal(mgr.getStatus().enabled, false);
+    writeFileSync(desktopFile, content + "Hidden=true\n");
+    assert.equal(mgr.getStatus().enabled, false);
+
+    // Disable removes file cleanly
+    const off = mgr.setEnabled(false);
+    assert.equal(off.enabled, false);
+    assert.equal(existsSync(desktopFile), false);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("AutostartManager Linux Hyprland/Omarchy manages ~/.config/hypr/autostart.conf without disturbing user lines", () => {
+  const work = mkdtempSync(join(tmpdir(), "cora-autostart-hypr-"));
+  try {
+    const configHome = join(work, "config");
+    const env = { XDG_CONFIG_HOME: configHome };
+    const hyprFile = hyprlandAutostartFile({ homeDir: work, env });
+    mkdirSync(dirname(hyprFile), { recursive: true });
+    writeFileSync(hyprFile, "# User autostart\nexec-once = uwsm-app -- waybar\n");
+
+    const mgr = new AutostartManager({
+      platform: "linux",
+      homeDir: work,
+      env,
+      resolveCommand: () => "/home/sebnotseb/.local/bin/cora",
+    });
+
+    const on = mgr.setEnabled(true);
+    assert.equal(on.enabled, true);
+    assert.equal(on.method, "xdg+hyprland");
+
+    const desktopFile = xdgAutostartFile({ homeDir: work, env });
+    assert.equal(existsSync(desktopFile), true);
+    assert.match(readFileSync(desktopFile, "utf8"), /^NotShowIn=Hyprland;$/m);
+
+    const hyprAfterOn = readFileSync(hyprFile, "utf8");
+    assert.match(hyprAfterOn, /exec-once = uwsm-app -- waybar/);
+    assert.match(hyprAfterOn, /^exec-once = \/home\/sebnotseb\/\.local\/bin\/cora --autostart # cora-autostart$/m);
+
+    // Enabling twice never duplicates the managed line
+    mgr.setEnabled(true);
+    const matches = readFileSync(hyprFile, "utf8").match(/# cora-autostart/g) || [];
+    assert.equal(matches.length, 1);
+
+    // Disabling removes only Cora's managed line and desktop file
+    const off = mgr.setEnabled(false);
+    assert.equal(off.enabled, false);
+    assert.equal(existsSync(desktopFile), false);
+    const hyprAfterOff = readFileSync(hyprFile, "utf8");
+    assert.match(hyprAfterOff, /exec-once = uwsm-app -- waybar/);
+    assert.ok(!hyprAfterOff.includes("# cora-autostart"));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("AutostartManager Windows uses setLoginItemSettings/getLoginItemSettings and detects StartupApproved OS disable", () => {
+  const calls = [];
+  let state = { openAtLogin: false, executableWillLaunchAtLogin: false };
+  const fakeApp = {
+    getLoginItemSettings(opts) {
+      calls.push(["get", opts]);
+      return { ...state };
+    },
+    setLoginItemSettings(opts) {
+      calls.push(["set", opts]);
+      state = { openAtLogin: Boolean(opts.openAtLogin), executableWillLaunchAtLogin: Boolean(opts.openAtLogin) };
+    },
+  };
+
+  const mgr = new AutostartManager({
+    platform: "win32",
+    resolveCommand: () => "C:\\Program Files\\Cora\\Cora.exe",
+    loginItemArgs: ["C:\\Program Files\\Cora\\app", AUTOSTART_FLAG],
+    windowsRegistryName: "Cora",
+    electronApp: fakeApp,
+  });
+
+  assert.equal(mgr.getStatus().enabled, false);
+  const on = mgr.setEnabled(true);
+  assert.equal(on.enabled, true);
+  assert.equal(on.method, "windows-login-item");
+  const setCall = calls.find((c) => c[0] === "set")[1];
+  assert.equal(setCall.enabled, true);
+  assert.equal(setCall.openAtLogin, true);
+  assert.deepEqual(setCall.args, ['"C:\\Program Files\\Cora\\app"', "--autostart"]);
+
+  // Simulate user disabling Cora in Windows Task Manager -> Startup Apps
+  state = { openAtLogin: true, executableWillLaunchAtLogin: false };
+  const disabledByOs = mgr.getStatus();
+  assert.equal(disabledByOs.enabled, false);
+  assert.equal(disabledByOs.registered, true);
+  assert.equal(disabledByOs.requiresApproval, true);
+  assert.equal(disabledByOs.status, "disabled-by-os");
+
+  const off = mgr.setEnabled(false);
+  assert.equal(off.enabled, false);
+  assert.equal(off.status, "disabled");
+});
+
+test("autostart escaping helpers and Omarchy bar-state snapshot", () => {
+  assert.equal(escapeDesktopExecArg("/usr/bin/cora"), "/usr/bin/cora");
+  assert.equal(escapeDesktopExecArg('/opt/My "Cora"/cora%1'), '"/opt/My \\"Cora\\"/cora%%1"');
+  assert.equal(escapePosixShellArg("/home/u/.local/bin/cora"), "/home/u/.local/bin/cora");
+  assert.equal(escapePosixShellArg("/home/u/My Apps/cora"), "'/home/u/My Apps/cora'");
+  assert.equal(formatWindowsLoginArg("--autostart"), "--autostart");
+  assert.equal(formatWindowsLoginArg("C:\\Program Files\\Cora"), '"C:\\Program Files\\Cora"');
+
+  const snap = buildBarSnapshot({
+    spaces: [],
+    appVersion: "0.5.7",
+    running: true,
+    autostart: { supported: true, enabled: true, status: "enabled" },
+  });
+  assert.deepEqual(snap.autostart, { supported: true, enabled: true, status: "enabled" });
+
+  const modelSrc = readFileSync(join(__dirname, "..", "omarchy-plugin", "cora.bar", "Model.js"), "utf8").replace(/^\.pragma library\s*/m, "");
+  const sandbox = {};
+  vm.runInNewContext(modelSrc, sandbox);
+  const parsed = sandbox.parseState(JSON.stringify(snap));
+  assert.equal(parsed.autostart.supported, true);
+  assert.equal(parsed.autostart.enabled, true);
+  assert.equal(parsed.autostart.status, "enabled");
 });

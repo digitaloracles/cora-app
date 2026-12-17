@@ -254,6 +254,25 @@ function renderSpaceMenu() {
         <span class="space-menu-icon">${icon("plusCircle", { size: 15 })}</span>
         <span class="space-menu-item-body"><span class="space-menu-item-title">${esc(tr("connectRemoteSpaceMenu"))}</span></span>
       </button>
+      ${state.autostart?.supported ? (() => {
+        const auto = state.autostart;
+        const on = Boolean(auto.enabled);
+        const subText = auto.error
+          ? auto.error
+          : (auto.requiresApproval ? tr("startAtLoginDisabledByOs") : "");
+        const subCls = auto.error ? "space-menu-toggle-sub-error" : "space-menu-toggle-sub-warn";
+        return `
+          <div class="space-menu-divider"></div>
+          <button type="button" class="space-menu-item space-menu-toggle" id="space-menu-autostart" role="switch" aria-checked="${on ? "true" : "false"}">
+            <span class="space-menu-icon" style="${on ? "color:var(--accent)" : ""}">${icon("power", { size: 15 })}</span>
+            <span class="space-menu-item-body">
+              <span class="space-menu-item-title">${esc(tr("startAtLogin"))}</span>
+              ${subText ? `<span class="space-menu-item-sub ${subCls}">${esc(subText)}</span>` : ""}
+            </span>
+            <span class="switch-track ${on ? "on" : ""}" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </button>
+        `;
+      })() : ""}
     </div>
   `;
 
@@ -280,6 +299,9 @@ function renderSpaceMenu() {
   root.querySelector('[data-space-action="connect-remote"]')?.addEventListener("click", async () => {
     await setSpaceMenuOpen(false);
     window.coraDesktop.setMode("connect");
+  });
+  $("space-menu-autostart")?.addEventListener("click", async () => {
+    await window.coraDesktop.setAutostart(!state.autostart?.enabled);
   });
 }
 

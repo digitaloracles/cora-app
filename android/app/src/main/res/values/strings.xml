@@ -38,4 +38,6 @@
     <string name="revoked">This device was revoked from the space. Sign in again to reconnect.</string>
     <string name="notification_channel_name">Cora alerts</string>
     <string name="notification_channel_desc">Agent questions, blocked plans, and quota alerts</string>
+    <string name="start_on_boot">Start on restart</string>
+    <string name="start_on_boot_desc">Reconnect spaces and alerts after device reboot</string>
 </resources>

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.sse.EventSource
 import space.usecora.android.BuildConfig
+import space.usecora.android.boot.BootReceiverControl
 import space.usecora.android.core.ConnectLink
 import space.usecora.android.core.CoraApiException
 import space.usecora.android.core.CoraClient
@@ -53,6 +54,7 @@ data class AppUiState(
     val pairingError: String = "",
     val demoMode: Boolean = false,
     val needsCacheClear: Boolean = false,
+    val startOnBootEnabled: Boolean = false,
 ) {
     val currentSpace: SpaceRuntime?
         get() = spaces.find { it.stored.server == selectedServer } ?: spaces.firstOrNull()
@@ -66,7 +68,10 @@ class SpacesViewModel(app: Application) : AndroidViewModel(app) {
     private val pendingPairings = mutableMapOf<String, Pair<String, String>>() // state -> (server, verifier)
 
     private val _ui = MutableStateFlow(
-        AppUiState(needsCacheClear = storage.consumeVersionUpgrade("${BuildConfig.VERSION_NAME}+${BuildConfig.VERSION_CODE}")),
+        AppUiState(
+            needsCacheClear = storage.consumeVersionUpgrade("${BuildConfig.VERSION_NAME}+${BuildConfig.VERSION_CODE}"),
+            startOnBootEnabled = storage.isStartOnBootEnabled(),
+        ),
     )
     val ui: StateFlow<AppUiState> = _ui.asStateFlow()
 
@@ -78,6 +83,11 @@ class SpacesViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(needsCacheClear = false) }
     }
 
+    fun setStartOnBoot(enabled: Boolean) {
+        BootReceiverControl.setEnabled(getApplication(), storage, enabled)
+        _ui.update { it.copy(startOnBootEnabled = enabled) }
+    }
+
     internal fun loadDebugDemoSpace(stored: StoredSpace, snapshot: Snapshot, initialTab: CoraTab = CoraTab.AGENTS) {
         if (!BuildConfig.DEBUG) return
         stopAllStreams()
@@ -86,6 +96,7 @@ class SpacesViewModel(app: Application) : AndroidViewModel(app) {
             selectedServer = stored.server,
             selectedTab = initialTab,
             demoMode = true,
+            startOnBootEnabled = storage.isStartOnBootEnabled(),
         )
     }
 

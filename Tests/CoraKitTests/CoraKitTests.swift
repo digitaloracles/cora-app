@@ -662,3 +662,86 @@ import Testing
         #expect(Compatibility.check(app: "0.3.8", server: ServerInfo(version: "", minAppVersion: "")) == .compatible, "unreadable versions ask nothing")
     }
 }
+
+
+@Suite struct LaunchAtLoginTests {
+    private final class MockBackend: LaunchAtLoginBackend, @unchecked Sendable {
+        var state: LaunchAtLoginStatus
+        var nextAfterRegister: LaunchAtLoginStatus
+        var failRegister: Error?
+        var failUnregister: Error?
+        var registerCalls = 0
+        var unregisterCalls = 0
+        var settingsOpened = 0
+
+        init(state: LaunchAtLoginStatus = .notRegistered, nextAfterRegister: LaunchAtLoginStatus = .enabled) {
+            self.state = state
+            self.nextAfterRegister = nextAfterRegister
+        }
+
+        func currentStatus() -> LaunchAtLoginStatus { state }
+        func register() throws {
+            registerCalls += 1
+            if let failRegister { throw failRegister }
+            state = nextAfterRegister
+        }
+        func unregister() throws {
+            unregisterCalls += 1
+            if let failUnregister { throw failUnregister }
+            state = .notRegistered
+        }
+        func openSystemSettings() {
+            settingsOpened += 1
+        }
+    }
+
+    private struct FakeError: Error, LocalizedError {
+        var errorDescription: String? { "Login item registration denied" }
+    }
+
+    @Test func enablesAndDisablesIdempotently() throws {
+        let backend = MockBackend(state: .notRegistered, nextAfterRegister: .enabled)
+        let controller = LaunchAtLoginController(backend: backend)
+
+        #expect(controller.status() == .notRegistered)
+        #expect(try controller.setEnabled(false) == .notRegistered)
+        #expect(backend.unregisterCalls == 0, "disabling when not registered is a safe no-op")
+
+        #expect(try controller.setEnabled(true) == .enabled)
+        #expect(backend.registerCalls == 1)
+        #expect(try controller.setEnabled(true) == .enabled)
+        #expect(backend.registerCalls == 1, "enabling when already enabled does not re-register")
+
+        #expect(try controller.setEnabled(false) == .notRegistered)
+        #expect(backend.unregisterCalls == 1)
+    }
+
+    @Test func handlesRequiresApprovalAndSystemSettings() throws {
+        let backend = MockBackend(state: .notRegistered, nextAfterRegister: .requiresApproval)
+        let controller = LaunchAtLoginController(backend: backend)
+
+        let after = try controller.setEnabled(true)
+        #expect(after == .requiresApproval)
+        #expect(after.needsApproval)
+        #expect(!after.isEnabled)
+        #expect(after.isRegistered)
+
+        controller.openSystemSettings()
+        #expect(backend.settingsOpened == 1)
+
+        let toggledOff = try controller.toggle()
+        #expect(toggledOff == .notRegistered)
+        #expect(backend.unregisterCalls == 1)
+    }
+
+    @Test func propagatesBackendErrorsWithoutFakingSuccess() {
+        let backend = MockBackend(state: .notRegistered)
+        backend.failRegister = FakeError()
+        let controller = LaunchAtLoginController(backend: backend)
+
+        #expect(throws: Error.self) {
+            try controller.setEnabled(true)
+        }
+        #expect(controller.status() == .notRegistered)
+    }
+}
