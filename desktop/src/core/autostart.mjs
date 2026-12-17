@@ -278,7 +278,6 @@ export class AutostartManager {
         this.electronApp.setLoginItemSettings({
           openAtLogin: enabled,
           enabled: true,
-          name: this.windowsRegistryName,
           path: cmd,
           args: this.#winArgs(),
         });

@@ -1357,8 +1357,8 @@ test("AutostartManager Windows uses setLoginItemSettings/getLoginItemSettings an
   assert.equal(on.enabled, true);
   assert.equal(on.method, "windows-login-item");
   const setCall = calls.find((c) => c[0] === "set")[1];
-  assert.equal(setCall.name, "Cora");
   assert.equal(setCall.enabled, true);
+  assert.equal(setCall.openAtLogin, true);
   assert.deepEqual(setCall.args, ['"C:\\Program Files\\Cora\\app"', "--autostart"]);
 
   // Simulate user disabling Cora in Windows Task Manager -> Startup Apps

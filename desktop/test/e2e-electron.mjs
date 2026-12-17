@@ -274,11 +274,11 @@ try {
     assert.match(entryText, /^X-GNOME-Autostart-enabled=true$/m);
   } else if (process.platform === "win32") {
     const winLogin = await electronApp.evaluate(({ app }) => {
-      const args = process.defaultApp && process.argv.length >= 2 ? [process.argv[1], "--autostart"] : ["--autostart"];
+      const args = process.defaultApp ? [app.getAppPath(), "--autostart"] : ["--autostart"];
       const formatted = args.map((v) => (/\s/.test(v) ? `"${v}"` : v));
       return app.getLoginItemSettings({ path: process.execPath, args: formatted });
     });
-    assert.equal(winLogin.openAtLogin, true, "Windows login item must be registered in HKCU Run");
+    assert.equal(winLogin.openAtLogin, true, `Windows login item must be registered in HKCU Run: ${JSON.stringify(winLogin)}`);
   }
   const barAutostartOn = JSON.parse(readFileSync(barStateFile, "utf8"));
   assert.equal(barAutostartOn.autostart?.supported, true);
@@ -296,11 +296,11 @@ try {
     assert.equal(existsSync(join(xdgConfigDir, "autostart", "cora.desktop")), false, "Linux XDG autostart desktop file must be removed when disabled");
   } else if (process.platform === "win32") {
     const winLoginOff = await electronApp.evaluate(({ app }) => {
-      const args = process.defaultApp && process.argv.length >= 2 ? [process.argv[1], "--autostart"] : ["--autostart"];
+      const args = process.defaultApp ? [app.getAppPath(), "--autostart"] : ["--autostart"];
       const formatted = args.map((v) => (/\s/.test(v) ? `"${v}"` : v));
       return app.getLoginItemSettings({ path: process.execPath, args: formatted });
     });
-    assert.equal(winLoginOff.openAtLogin, false, "Windows login item must be removed when disabled");
+    assert.equal(winLoginOff.openAtLogin, false, `Windows login item must be removed when disabled: ${JSON.stringify(winLoginOff)}`);
   }
   await mainWin.keyboard.press("Escape");
   await mainWin.waitForSelector("#space-menu", { state: "detached", timeout: 5000 });
@@ -491,6 +491,8 @@ try {
   await relaunchedWin.waitForSelector('[data-mode="panel"].active', { timeout: 15000 });
   assert.equal(await relaunchedWin.locator("#space-addr").count(), 0, "Connected app must never open on Connect screen even when passed --mode=connect");
   await relaunchedWin.waitForSelector("#panel-reload", { timeout: 10000 });
+  await relaunchedWin.waitForFunction(() => window.innerWidth > 100 && window.innerHeight > 100, { timeout: 10000 });
+  await relaunchedWin.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   await relaunchedWin.screenshot({ path: join(outDir, "07-relaunch-panel.png") });
   note("Direct Panel launch on restart (ignoring stale --mode=connect) verified (07-relaunch-panel.png captured)");
 
@@ -509,9 +511,9 @@ try {
   writeFileSync(join(outDir, "e2e-electron.log"), logLines.join("\n") + "\n");
   if (electronApp && process.platform === "win32") {
     await electronApp.evaluate(({ app }) => {
-      const args = process.defaultApp && process.argv.length >= 2 ? [process.argv[1], "--autostart"] : ["--autostart"];
+      const args = process.defaultApp ? [app.getAppPath(), "--autostart"] : ["--autostart"];
       const formatted = args.map((v) => (/\s/.test(v) ? `"${v}"` : v));
-      app.setLoginItemSettings({ openAtLogin: false, name: "CoraTest", path: process.execPath, args: formatted });
+      app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args: formatted });
     }).catch(() => {});
   }
   if (electronApp) await electronApp.close().catch(() => {});

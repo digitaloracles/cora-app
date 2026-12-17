@@ -33,3 +33,21 @@ public enum PanelLink {
         }
     }
 }
+
+/// Where the macOS main window should land on launch or once saved spaces finish loading.
+public enum InitialPanelChoice: Equatable, Sendable {
+    case local
+    case remote(URL)
+    case welcome
+}
+
+public extension PanelLink {
+    static func initialChoice(selected: URL?, localExists: Bool, remotes: [URL]) -> InitialPanelChoice {
+        if let selected {
+            return Space.isLoopback(selected) ? .local : .remote(selected)
+        }
+        if localExists { return .local }
+        if let first = remotes.first { return .remote(first) }
+        return .welcome
+    }
+}

@@ -59,6 +59,9 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
 if (process.platform === "linux") {
   try { app.setDesktopName?.("cora.desktop"); } catch {}
 }
+if (process.platform === "win32") {
+  try { app.setAppUserModelId?.(CUSTOM_DATA_DIR ? "space.usecora.desktop.test" : "space.usecora.desktop"); } catch {}
+}
 
 if (CUSTOM_DATA_DIR) {
   app.setPath("userData", CUSTOM_DATA_DIR);
@@ -215,14 +218,13 @@ class CoraDesktopApp {
       resourcesPath: process.resourcesPath || "",
       serverSrc: process.env.CORA_SERVER_SRC || "",
     });
-    const loginItemArgs = process.defaultApp && process.argv.length >= 2
-      ? [process.argv[1], AUTOSTART_FLAG]
+    const loginItemArgs = process.defaultApp
+      ? [app.getAppPath(), AUTOSTART_FLAG]
       : [AUTOSTART_FLAG];
     this.autostart = new AutostartManager({
       platform: process.platform,
       resolveCommand: () => (process.platform === "linux" ? resolveAppCommand() : process.execPath),
       loginItemArgs,
-      windowsRegistryName: CUSTOM_DATA_DIR ? "CoraTest" : "Cora",
       electronApp: app,
     });
     this.autostartState = {
